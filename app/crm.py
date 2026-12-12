@@ -1,15 +1,17 @@
 import os
+from collections.abc import Callable
 from urllib.parse import quote
 
 import httpx
 
+from .integrations import NETWORK_ERRORS, IntegrationError, retryable_status
 from .schemas import ExtractedData
 
 
 _CONTACTS_PATH = "/crm/v3/objects/contacts"
 
 
-class CRMError(RuntimeError):
+class CRMError(IntegrationError):
     """A HubSpot contact operation failed."""
 
 
@@ -28,7 +30,9 @@ def _contact_id(response: httpx.Response) -> str:
     raise CRMError("HubSpot returned an invalid contact ID.")
 
 
-def upsert_contact(data: ExtractedData) -> str | None:
+def upsert_contact(
+    data: ExtractedData, *, check_ownership: Callable[[], None] | None = None
+) -> str | None:
     email = (data.email or "").strip()
     if not email:
         return None
@@ -36,7 +40,7 @@ def upsert_contact(data: ExtractedData) -> str | None:
     token = os.getenv("HUBSPOT_ACCESS_TOKEN", "").strip()
     if not token:
         raise CRMError("HUBSPOT_ACCESS_TOKEN is required to sync a contact.")
-    if not token.isascii():
+    if not token.isascii() or not token.isprintable():
         raise CRMError("The HubSpot access token is invalid.")
 
     first_name, _, last_name = (data.name or "").strip().partition(" ")
@@ -58,6 +62,7 @@ def upsert_contact(data: ExtractedData) -> str | None:
             headers={"Authorization": f"Bearer {token}"},
             timeout=15.0,
             transport=httpx.HTTPTransport(retries=0),
+            event_hooks={"request": [lambda request: check_ownership()]} if check_ownership else None,
         ) as client:
             lookup = client.get(lookup_path, params=lookup_params)
             if lookup.status_code == 404:
@@ -73,8 +78,13 @@ def upsert_contact(data: ExtractedData) -> str | None:
         status_code = error.response.status_code
         if status_code in (401, 403):
             raise CRMError(f"HubSpot denied access (HTTP {status_code}).") from None
-        raise CRMError(f"HubSpot contact request failed (HTTP {status_code}).") from None
+        raise CRMError(
+            f"HubSpot contact request failed (HTTP {status_code}).",
+            retryable=retryable_status(status_code),
+        ) from None
     except httpx.TimeoutException:
-        raise CRMError("HubSpot contact request timed out.") from None
-    except httpx.RequestError:
-        raise CRMError("HubSpot contact request failed due to a network error.") from None
+        raise CRMError("HubSpot contact request timed out.", retryable=True) from None
+    except NETWORK_ERRORS:
+        raise CRMError("HubSpot connection failed.", retryable=True) from None
+    except (httpx.RequestError, httpx.InvalidURL):
+        raise CRMError("HubSpot contact request failed.") from None

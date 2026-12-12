@@ -4,8 +4,10 @@ from pathlib import Path
 import httpx
 from dotenv import load_dotenv
 
+from .integrations import NETWORK_ERRORS, IntegrationError, retryable_status
 
-class SlackError(RuntimeError):
+
+class SlackError(IntegrationError):
     """The Slack notification could not be sent."""
 
 
@@ -30,13 +32,18 @@ def send_notification(message: str) -> None:
                 },
             )
     except httpx.TimeoutException:
-        raise SlackError("Slack notification request timed out.") from None
+        raise SlackError("Slack notification request timed out.", retryable=True) from None
     except (httpx.InvalidURL, httpx.UnsupportedProtocol):
         raise SlackError("The Slack webhook URL is invalid.") from None
+    except NETWORK_ERRORS:
+        raise SlackError("Slack connection failed.", retryable=True) from None
     except httpx.RequestError:
-        raise SlackError("Slack notification request failed due to a network error.") from None
+        raise SlackError("Slack notification request failed.") from None
 
     if not response.is_success:
-        raise SlackError(f"Slack notification request failed (HTTP {response.status_code}).")
+        raise SlackError(
+            f"Slack notification request failed (HTTP {response.status_code}).",
+            retryable=retryable_status(response.status_code),
+        )
     if response.text.strip() != "ok":
         raise SlackError("Slack returned an unexpected notification response.")

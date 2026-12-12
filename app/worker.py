@@ -1,38 +1,54 @@
 import logging
 import signal
 from threading import Event
+from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from .database import SessionLocal
 from .models import Inquiry, InquiryStatus
-from .pipeline import process_inquiry
+from .pipeline import LEASE_DURATION, process_inquiry
 
 
 logger = logging.getLogger(__name__)
 
 
-def claim_next_inquiry() -> tuple[int, dict] | None:
+def claim_next_inquiry() -> tuple[Inquiry, bool] | None:
+    """Claim due work or take ownership of an abandoned attempt for recovery."""
+    due = and_(
+        Inquiry.status == InquiryStatus.PENDING,
+        or_(Inquiry.next_retry_at.is_(None), Inquiry.next_retry_at <= func.now()),
+    )
+    # Rows left processing before the lease upgrade have no expiry.
+    expired = and_(
+        Inquiry.status == InquiryStatus.PROCESSING,
+        or_(Inquiry.lease_expires_at.is_(None), Inquiry.lease_expires_at <= func.now()),
+    )
     with SessionLocal.begin() as session:
-        inquiry = session.scalar(
-            select(Inquiry)
-            .where(Inquiry.status == InquiryStatus.PENDING)
+        row = session.execute(
+            select(Inquiry, func.clock_timestamp())
+            .where(or_(due, expired))
             .order_by(Inquiry.created_at, Inquiry.id)
             .limit(1)
             .with_for_update(skip_locked=True)
-        )
-        if inquiry is None:
+        ).one_or_none()
+        if row is None:
             return None
 
+        inquiry, now = row
+        abandoned = inquiry.status == InquiryStatus.PROCESSING
         inquiry.status = InquiryStatus.PROCESSING
-        return inquiry.id, inquiry.raw_payload
+        inquiry.processing_token = uuid4()
+        inquiry.lease_expires_at = now + LEASE_DURATION
+        inquiry.next_retry_at = None
+        session.flush()
+        session.expunge(inquiry)
+        return inquiry, abandoned
 
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
-    # HTTPX request URLs can contain contact emails and Slack webhook secrets.
-    logging.getLogger("httpx").setLevel(logging.WARNING)
     stop = Event()
     signal.signal(signal.SIGINT, lambda signum, frame: stop.set())
     logger.info("Inquiry worker started")
@@ -48,8 +64,8 @@ def main() -> None:
             stop.wait(5)
             continue
 
-        inquiry_id, raw_payload = claim
-        process_inquiry(inquiry_id, raw_payload)
+        inquiry, abandoned = claim
+        process_inquiry(inquiry, abandoned=abandoned)
 
     logger.info("Inquiry worker stopped")
 
