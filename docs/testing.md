@@ -1,0 +1,81 @@
+# Testing
+
+Run from the repository root in Windows PowerShell. The suite uses a real local PostgreSQL database and mocked external services. Leave the API and worker stopped. No provider credentials are needed.
+
+## Install the test dependencies
+
+Create `.venv` as described in [local setup](../README.md#1-install-dependencies), then install [requirements-dev.txt](../requirements-dev.txt). It includes the runtime requirements and `pytest==9.2.0`.
+
+```powershell
+uv pip install --python .\.venv\Scripts\python.exe -r requirements-dev.txt
+```
+
+## Prepare PostgreSQL
+
+Start the [Compose service](../docker-compose.yml) and repeat the readiness check until PostgreSQL accepts connections.
+
+```powershell
+docker compose up -d db
+docker compose exec -T db pg_isready -U lead_automation -d postgres
+```
+
+Create the dedicated database once. Skip the creation command if `lead_automation_pytest` already exists. Never point the suite at `lead_automation` or `lead_automation_test`.
+
+```powershell
+docker compose exec -T db createdb -U lead_automation --maintenance-db=postgres lead_automation_pytest
+docker compose exec -T db psql -U lead_automation -d lead_automation_pytest -c "SELECT current_database();"
+```
+
+Confirm the result is `lead_automation_pytest`. The test role needs permission to connect and create schemas. Pytest initializes its own tables. No `app.init_db` step is needed.
+
+## Configure each PowerShell session
+
+Set `TEST_DATABASE_URL` before running **any** module or collecting tests. Pytest disables dotenv loading. For the unmodified local Compose defaults, derive the test URL from the checked-in sample without printing credentials.
+
+```powershell
+$sample = Get-Content .env.example | Where-Object { $_ -like 'DATABASE_URL=*' }
+$env:TEST_DATABASE_URL = ($sample -replace '^DATABASE_URL=', '') -replace '/lead_automation$', '/lead_automation_pytest'
+```
+
+For custom credentials, set the variable to a URL of the form `postgresql+psycopg://<user>:<encoded-password>@127.0.0.1:55432/lead_automation_pytest`. The port belongs to this Compose setup. Use the actual local server port if different.
+
+## Run tests
+
+Run the complete suite, or list the collected cases without executing them.
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+.\.venv\Scripts\python.exe -m pytest --collect-only -q
+```
+
+Choose one line to run an individual module. Replace `-q` with `-vv -x` to show case names and stop at the first failure.
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q tests/test_api.py
+.\.venv\Scripts\python.exe -m pytest -q tests/test_llm.py
+.\.venv\Scripts\python.exe -m pytest -q tests/test_crm.py
+.\.venv\Scripts\python.exe -m pytest -q tests/test_slack.py
+.\.venv\Scripts\python.exe -m pytest -q tests/test_pipeline.py
+.\.venv\Scripts\python.exe -m pytest -q tests/test_worker.py
+```
+
+## Current coverage
+
+The **107 collected cases** include parameterized examples. These counts describe tested behaviors and do not measure line coverage.
+
+| Module | Cases | Behaviors |
+| --- | ---: | --- |
+| [API](../tests/test_api.py) | 14 | Health, validation, persistence, duplicate races, rollback and sanitized database failures |
+| [OpenAI](../tests/test_llm.py) | 21 | SDK parsing, null contacts, invalid output, refusals, missing key and error classification |
+| [HubSpot](../tests/test_crm.py) | 21 | Create, update, conflict recovery, omitted fields, missing email, ownership loss and errors |
+| [Slack](../tests/test_slack.py) | 16 | Plain text, preview flags, blank messages, credentials, acknowledgments and errors |
+| [Pipeline](../tests/test_pipeline.py) | 23 | Rule order, review alerts, retry limits, checkpoint reuse, ownership and saved results |
+| [Worker](../tests/test_worker.py) | 12 | Polling, due times, locking, concurrent claims, heartbeat, recovery and stale workers |
+
+## Isolation and limits
+
+[tests/conftest.py](../tests/conftest.py) accepts `postgresql` or `postgresql+psycopg` URLs for `localhost`, `127.0.0.1` or `::1`, the exact database name above and no query parameters. It overrides `DATABASE_URL` inside Pytest before application imports. Database tests verify the engine URL and `current_database()` before creating a unique `pytest_<uuid>` schema for each test. Real commits allow multiple sessions to see the same rows. Teardown drops that schema. A hard interruption can leave a test schema behind.
+
+The fixtures clear service credentials, block real HTTPX transports and restrict Python socket access while allowing PostgreSQL and local event-loop socket pairs. Integration tests use synthetic requests and mocked responses. Pipeline tests substitute service functions. Tests control retry times and lease conditions without waiting minutes.
+
+The suite does not verify live provider permissions, model accuracy, real delivery, production load or upgrades of existing tables. If setup fails, check the shell variable, loopback address, database name, port and role permissions before rerunning.
