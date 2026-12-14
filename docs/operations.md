@@ -16,7 +16,7 @@ The named volume retains the data. Use `docker compose up -d db` to start it aga
 
 ## Schema upgrades
 
-Stop application processes and back up the target database before upgrading. Confirm the shell and `.env` point to the intended database. With PostgreSQL running, use the same command as for a fresh installation.
+Stop application processes and back up the target database before upgrading. Confirm the effective `DATABASE_URL` targets the intended database. With PostgreSQL running, use the same command as for a fresh installation.
 
 ```powershell
 .\.venv\Scripts\python.exe -m app.init_db
@@ -58,15 +58,21 @@ On retry, saved [checkpoints](architecture.md#concurrency-and-resumption) determ
 - A permanent or exhausted Slack failure ends in `needs_review` without a second Slack attempt for that failure.
 - For a terminal analysis or CRM failure, or exhausted lease recovery, the worker tries a review alert if none was saved. A Slack error during this best-effort alert adds a note to `last_error` and ends in `needs_review`. It never starts a new retry cycle.
 
-## Logs and troubleshooting
+## Configuration and rotation
+
+Check the [startup requirements](../README.md#production-configuration) for the process you are launching. In development the repository-root `.env` supplies defaults unless `PYTHON_DOTENV_DISABLED=1` is set. In production inject `APP_ENV=production` alongside the required variables through the service manager. Do not package `.env`, pass secrets on the command line, print environment dumps or use the sample database credentials in production.
+
+Rotate secrets through the deployment secret store and restart the processes that use them. Database connections use the URL selected at import. Stop workers cleanly before replacing their credentials. Verify access through normal service monitoring without logging secrets.
 
 Only one webhook key is active per API process. To rotate it, coordinate a change with every sender, replace the secret in the deployment configuration, restart all API processes and update the senders. Old credentials then fail with `401`. Neither health check confirms webhook configuration.
+
+## Logs and troubleshooting
 
 The worker uses Python logging at INFO level for startup, shutdown and final statuses. Warnings include scheduled retries, failed renewals and lost ownership. The webhook logs the database exception class on persistence failures. The application suppresses HTTPX INFO logs to avoid exposing URLs. Keep logs private and avoid sharing environment values, payloads or raw provider errors.
 
 | Symptom | Check |
 | --- | --- |
-| Import fails with `DATABASE_URL` | Check the repository-root `.env` and any PowerShell override in the process launching the app. |
+| Startup fails with `ConfigError` | Check `APP_ENV`, the setting named in the error and any process overrides. Production ignores local files. A URL error can occur at import before role validation. |
 | Webhook returns 401 | Supply exactly one `X-API-Key` header matching the server secret. Check for stale configuration without printing the header. |
 | Webhook returns 503 with `Webhook authentication unavailable` | Check the [key requirements](../README.md#generate-a-webhook-key) and environment overrides, then restart the API. |
 | Webhook returns 400, 413, 415 or 422 | Check framing, byte size, media type, encoding and [input constraints](api.md#post-webhooksinquiries). |

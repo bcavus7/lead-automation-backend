@@ -28,8 +28,8 @@ A nonblank extracted email can trigger a CRM update without verification of addr
 
 ## Configuration and migrations
 
-- Database configuration loads the root `.env` at import and requires `DATABASE_URL` immediately. OpenAI and HubSpot read process variables on use. Slack also calls `load_dotenv` on each send. Existing environment values win, so editing the file is not a reliable way to refresh running processes.
-- Service credentials are checked only when their stage runs. Health checks cannot confirm provider access, worker progress or schema compatibility. [Testing](testing.md) disables dotenv and requires a separate shell variable absent from `.env.example`.
+- Production mode requires explicit `APP_ENV=production` injection. The deployment platform must handle secret storage, delivery and rotation. Restart processes after changes, especially when switching database URLs.
+- [Configuration validation](../README.md#production-configuration) checks syntax and required values offline. Credentials can still be expired or lack permissions. Development defers integration checks until use. Health checks cannot confirm provider access, worker progress or schema compatibility. [Testing](testing.md) disables local file loading and requires a separate test database URL.
 - The Compose database settings are defined in YAML independently of the application URL. Editing `.env` does not change credentials in an initialized PostgreSQL volume.
 - The [explicit schema upgrade](operations.md#schema-upgrades) handles missing tables and specific reliability additions. It has no migration history, downgrade path or general repair for incorrect column types and constraints.
 

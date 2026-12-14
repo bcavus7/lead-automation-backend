@@ -1,12 +1,13 @@
 import json
 import math
-import os
 import re
 from hmac import compare_digest
 
 from fastapi import HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
+
+from .config import ConfigError, get_settings
 
 
 MAX_BODY_BYTES = 256 * 1024
@@ -16,9 +17,10 @@ JSON_TYPE = re.compile(
 
 
 def authenticate(request: Request) -> None:
-    key = os.getenv("WEBHOOK_API_KEY", "")
-    if len(key) < 32 or not key.isascii() or not key.isprintable() or " " in key:
-        raise HTTPException(503, "Webhook authentication unavailable")
+    try:
+        key = get_settings().webhook_key()
+    except ConfigError:
+        raise HTTPException(503, "Webhook authentication unavailable") from None
 
     supplied = request.headers.getlist("x-api-key")
     if len(supplied) != 1 or not compare_digest(supplied[0].encode("latin-1"), key.encode("ascii")):

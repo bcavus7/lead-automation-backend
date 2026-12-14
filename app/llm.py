@@ -1,9 +1,9 @@
 import json
-import os
 
 from openai import APIConnectionError, APIStatusError, OpenAI, OpenAIError
 from pydantic import ValidationError
 
+from .config import ConfigError, get_settings
 from .integrations import IntegrationError, retryable_status
 from .schemas import InquiryAnalysis
 
@@ -24,12 +24,11 @@ class InquiryAnalysisError(IntegrationError):
 
 
 def analyze_inquiry(raw_payload: dict) -> InquiryAnalysis:
-    api_key = os.getenv("OPENAI_API_KEY", "").strip()
-    if not api_key:
-        raise InquiryAnalysisError("OPENAI_API_KEY is required to analyze an inquiry.")
-    if not api_key.isascii() or not api_key.isprintable():
-        raise InquiryAnalysisError("The OpenAI API key is invalid.")
-    model = os.getenv("OPENAI_MODEL", "").strip() or "gpt-4.1-mini"
+    try:
+        settings = get_settings()
+        api_key = settings.openai_key()
+    except ConfigError as error:
+        raise InquiryAnalysisError(str(error)) from None
 
     try:
         payload = json.dumps(raw_payload, allow_nan=False)
@@ -39,7 +38,7 @@ def analyze_inquiry(raw_payload: dict) -> InquiryAnalysis:
     try:
         with OpenAI(api_key=api_key, timeout=30.0, max_retries=0) as client:
             response = client.responses.parse(
-                model=model,
+                model=settings.openai_model,
                 instructions=_INSTRUCTIONS,
                 input=payload,
                 text_format=InquiryAnalysis,

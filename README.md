@@ -31,16 +31,17 @@ if (-not (Test-Path .env)) {
 }
 ```
 
-Edit the ignored `.env` locally. The [example](.env.example) matches a fresh Compose database. Existing PowerShell environment variables take precedence over the file. Restart the affected process after configuration changes.
+Edit the ignored `.env` locally. The [example](.env.example) matches a fresh Compose database. [Configuration](app/config.py) defaults to `development`. Process variables take precedence over local file values, even when set to an empty string. This also applies to `${NAME}` references in the file. Restart the affected process after configuration changes.
 
 | Variable | Used for |
 | --- | --- |
-| `DATABASE_URL` | Required when importing the database configuration. Use `postgresql+psycopg://<user>:<encoded-password>@127.0.0.1:55432/lead_automation` for this Compose setup. |
+| `APP_ENV` | Set in the process environment. Accepts `development` (default) or `production`. Other names prevent startup. |
+| `DATABASE_URL` | Required by the API, worker and schema initializer. Use `postgresql+psycopg://<user>:<encoded-password>@127.0.0.1:55432/lead_automation` for this Compose setup. |
 | `WEBHOOK_API_KEY` | Shared secret for `POST /webhooks/inquiries`. Send it in the `X-API-Key` header. |
 | `OPENAI_API_KEY` | Worker analysis when valid results are unavailable. |
 | `OPENAI_MODEL` | Defaults to `gpt-4.1-mini` when missing or blank. |
 | `HUBSPOT_ACCESS_TOKEN` | Looking up, creating and updating HubSpot contacts. Supply contact read and write access. |
-| `SLACK_WEBHOOK_URL` | Incoming webhook for the destination Slack channel. Treat the URL as a secret. |
+| `SLACK_WEBHOOK_URL` | HTTPS incoming webhook on `hooks.slack.com` or `hooks.slack-gov.com` with a path of the form `/services/<team>/<channel-or-bot>/<secret>`. Treat the whole URL as a secret. |
 | `TEST_DATABASE_URL` | Pytest only. Set it in the shell for the separate `lead_automation_pytest` database. |
 
 #### Generate a webhook key
@@ -51,9 +52,9 @@ For local development, run this once after creating `.env`. It writes a URL-safe
 .\.venv\Scripts\python.exe -c "import secrets; from dotenv import dotenv_values, set_key; dotenv_values('.env').get('WEBHOOK_API_KEY') or set_key('.env', 'WEBHOOK_API_KEY', secrets.token_urlsafe(32))"
 ```
 
-For a managed environment, inject a separate random secret per deployment through a secret manager. Keys must contain at least 32 printable ASCII characters without spaces. Never commit a key or put it in a URL. Give it only to trusted senders through a secure channel. Restart the API after configuration changes. A missing or invalid server key disables webhook intake with `503`. Health checks remain public.
+Keys must contain at least 32 printable ASCII characters without spaces. Never commit a key or put it in a URL. Give it only to trusted senders through a secure channel. Restart the API after configuration changes. In development, a missing or invalid server key disables webhook intake with `503`. Health checks remain public.
 
-The worker uses separate service credentials. Configure them before starting a worker. Missing credentials can send queued inquiries to `needs_review`.
+The development worker validates each integration when it runs. Missing credentials can send queued inquiries to `needs_review`. See [production configuration](#production-configuration) for stricter startup checks.
 
 ### 3. Start PostgreSQL and initialize the schema
 
@@ -93,11 +94,39 @@ Start the worker when ready to process **all eligible inquiries** in the configu
 
 Use `Ctrl+C` in each window to stop the processes. See [safe shutdown](docs/operations.md#start-and-stop).
 
+## Production configuration
+
+Set `APP_ENV=production` in the deployment environment **before launching each process**. This skips the local file entirely. Selecting production solely inside `.env` fails configuration validation. Inject the following variables through the deployment platform's secret manager. Scope access separately for each process and deployment.
+
+| Process | Required at production startup | Optional |
+| --- | --- | --- |
+| FastAPI | `DATABASE_URL`, `WEBHOOK_API_KEY` | No integration credentials needed |
+| Worker | `DATABASE_URL`, `OPENAI_API_KEY`, `HUBSPOT_ACCESS_TOKEN`, `SLACK_WEBHOOK_URL` | `OPENAI_MODEL` |
+| Schema initializer | `DATABASE_URL` | No service keys needed |
+
+Supply printable ASCII integration tokens without embedded spaces. The model name accepts letters, digits and common identifier punctuation.
+
+Keep FastAPI lifespan enabled for API startup checks. The worker validates before polling. Configuration errors name the affected variable without showing the value. These checks run offline and cannot establish connectivity or verify permissions. See [operations](docs/operations.md#configuration-and-rotation) and [remaining deployment requirements](docs/limitations.md).
+
+### Database URL options
+
+Both environments accept `postgresql+psycopg://` and `postgresql://` with a host and database name. Both use psycopg. Put percent-encoded credentials in the URL authority before the host. The local Compose URL needs no query parameters.
+
+Only these optional TLS parameters are accepted in `DATABASE_URL`. Each can appear once.
+
+| Parameter | Accepted value |
+| --- | --- |
+| `sslmode` | `disable`, `allow`, `prefer`, `require`, `verify-ca` or `verify-full` |
+| `sslrootcert`, `sslcert`, `sslkey` | Nonblank printable paths to the CA certificate, client certificate and client key respectively. Encode spaces as `%20`. |
+
+For example, append `?sslmode=verify-full&sslrootcert=/etc/tls/root.crt` to a database URL. Configuration validation does not check certificate files or establish a TLS connection. Unsupported or repeated options fail validation. Query parameters cannot change the host, port, database, credentials or three-second connection timeout. `TEST_DATABASE_URL` continues to disallow all query parameters.
+
 ## Repository map
 
 ```text
 app/
   main.py                       HTTP routes
+  config.py                     Environment selection, settings and startup validation
   webhook.py                    Authentication, request limits and safe validation errors
   database.py, models.py        Database sessions and Inquiry model
   init_db.py                    Explicit schema setup and upgrades
@@ -105,7 +134,7 @@ app/
   worker.py, pipeline.py        Claiming, processing and recovery
   llm.py, crm.py, slack.py      External service clients
   integrations.py               Shared integration errors and logging safeguards
-tests/                          Pytest fixtures and six test modules
+tests/                          Pytest fixtures and seven test modules
 docs/                           Developer and operator guides
 docker-compose.yml              Local PostgreSQL service
 .env.example                    Sample application settings

@@ -52,6 +52,7 @@ Choose one line to run an individual module. Replace `-q` with `-vv -x` to show 
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -q tests/test_api.py
+.\.venv\Scripts\python.exe -m pytest -q tests/test_config.py
 .\.venv\Scripts\python.exe -m pytest -q tests/test_llm.py
 .\.venv\Scripts\python.exe -m pytest -q tests/test_crm.py
 .\.venv\Scripts\python.exe -m pytest -q tests/test_slack.py
@@ -61,11 +62,12 @@ Choose one line to run an individual module. Replace `-q` with `-vv -x` to show 
 
 ## Current coverage
 
-The **155 collected cases** include parameterized examples. These counts describe tested behaviors and do not measure line coverage.
+The **227 collected cases** include parameterized examples. These counts describe tested behaviors and do not measure line coverage.
 
 | Module | Cases | Behaviors |
 | --- | ---: | --- |
 | [API](../tests/test_api.py) | 62 | Public health checks, key enforcement, streamed byte limits, media types, identifier bounds, legacy response compatibility, sanitized errors, persistence, duplicate races and rollback |
+| [Configuration](../tests/test_config.py) | 72 | Environment selection, development defaults, process precedence, role checks, database TLS options, rejected connection overrides and secret redaction |
 | [OpenAI](../tests/test_llm.py) | 21 | SDK parsing, null contacts, invalid output, refusals, missing key and error classification |
 | [HubSpot](../tests/test_crm.py) | 21 | Create, update, conflict recovery, omitted fields, missing email, ownership loss and errors |
 | [Slack](../tests/test_slack.py) | 16 | Plain text, preview flags, blank messages, credentials, acknowledgments and errors |
@@ -76,6 +78,6 @@ The **155 collected cases** include parameterized examples. These counts describ
 
 [tests/conftest.py](../tests/conftest.py) accepts `postgresql` or `postgresql+psycopg` URLs for `localhost`, `127.0.0.1` or `::1`, the exact database name above and no query parameters. It overrides `DATABASE_URL` inside Pytest before application imports. Database tests verify the engine URL and `current_database()` before creating a unique `pytest_<uuid>` schema for each test. Real commits allow multiple sessions to see the same rows. Teardown drops that schema. A hard interruption can leave a test schema behind.
 
-The fixtures clear service credentials and the configured webhook key. API tests use a synthetic key and in-process requests. Fixtures block real HTTPX transports and restrict Python socket access while allowing PostgreSQL and local event-loop socket pairs. Integration tests use synthetic requests and mocked responses. Pipeline tests substitute service functions. Tests control retry times and lease conditions without waiting minutes.
+The fixtures select development, disable local file loading, remove model overrides and clear service credentials and the webhook key. Configuration tests use temporary files and synthetic values to exercise both environments. API tests use a synthetic key and in-process requests. Fixtures block real HTTPX transports and restrict Python socket access while allowing PostgreSQL and local event-loop socket pairs. Integration tests use synthetic requests and mocked responses. Pipeline tests substitute service functions. Tests control retry times and lease conditions without waiting minutes.
 
 The suite does not verify live provider permissions, model accuracy, real delivery, production load or upgrades of existing tables. If setup fails, check the shell variable, loopback address, database name, port and role permissions before rerunning.

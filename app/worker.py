@@ -6,6 +6,7 @@ from uuid import uuid4
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 
+from .config import get_settings
 from .database import SessionLocal
 from .models import Inquiry, InquiryStatus
 from .pipeline import LEASE_DURATION, process_inquiry
@@ -48,6 +49,7 @@ def claim_next_inquiry() -> tuple[Inquiry, bool] | None:
 
 
 def main() -> None:
+    get_settings().validate_worker()
     logging.basicConfig(level=logging.INFO)
     stop = Event()
     signal.signal(signal.SIGINT, lambda signum, frame: stop.set())

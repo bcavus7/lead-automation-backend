@@ -1,9 +1,9 @@
-import os
 from collections.abc import Callable
 from urllib.parse import quote
 
 import httpx
 
+from .config import ConfigError, get_settings
 from .integrations import NETWORK_ERRORS, IntegrationError, retryable_status
 from .schemas import ExtractedData
 
@@ -37,11 +37,10 @@ def upsert_contact(
     if not email:
         return None
 
-    token = os.getenv("HUBSPOT_ACCESS_TOKEN", "").strip()
-    if not token:
-        raise CRMError("HUBSPOT_ACCESS_TOKEN is required to sync a contact.")
-    if not token.isascii() or not token.isprintable():
-        raise CRMError("The HubSpot access token is invalid.")
+    try:
+        token = get_settings().hubspot_token()
+    except ConfigError as error:
+        raise CRMError(str(error)) from None
 
     first_name, _, last_name = (data.name or "").strip().partition(" ")
     fields = {

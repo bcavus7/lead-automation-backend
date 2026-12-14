@@ -7,7 +7,7 @@ import pytest
 from app.slack import SlackError, send_notification
 
 
-URL = "https://hooks.slack.test/services/private-webhook"
+URL = "https://hooks.slack.com/services/TEST/TEST/private-webhook"
 MESSAGE = "Synthetic *message* https://example.com"
 
 

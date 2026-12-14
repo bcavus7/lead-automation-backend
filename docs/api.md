@@ -32,7 +32,7 @@ Database errors on either the database check or the webhook return `503` with th
 
 ## POST /webhooks/inquiries
 
-Send exactly one `X-API-Key` header containing the [configured secret](../README.md#generate-a-webhook-key). Authentication runs before reading the body or opening a database session. Never pass the key in the URL or JSON.
+Send exactly one `X-API-Key` header containing the [configured secret](../README.md#generate-a-webhook-key). Authentication runs before reading the body or opening a database session. Never pass the key in the URL or JSON. Production API startup requires a valid server key. Development can start without one and returns `503` on webhook requests until configured.
 
 Send UTF-8 JSON with `Content-Type: application/json`. The optional `charset=utf-8` parameter is supported. Omit `Content-Encoding` or use `identity`. The limit is **256 KiB (262,144 bytes)** for the entire encoded body. A declared length above the limit is rejected immediately. The server also counts received bytes, including when `Content-Length` is missing or too small.
 
@@ -54,27 +54,20 @@ All three fields are required by [InquiryCreate](../app/schemas.py).
 
 Use a fresh synthetic inquiry ID and a disposable development database. Stop all workers first. This creates a real pending row that a worker can process later. Use [automated tests](testing.md) for an isolated exercise.
 
-Run from the repository root with the same environment as the API. The first command captures the configured key in a local variable. Do not display the variable or the request headers.
+Run this PowerShell block from the repository root with the same development configuration as the API. The client reads the key through the application settings and sends it directly in the header. Avoid logging headers or real customer responses.
 
 ```powershell
-$key = .\.venv\Scripts\python.exe -c "import os; from dotenv import load_dotenv; load_dotenv('.env'); print(os.environ.get('WEBHOOK_API_KEY', ''))"
-if (-not $key) { throw 'Configure WEBHOOK_API_KEY first.' }
-$request = @{
-    Uri = 'http://127.0.0.1:8000/webhooks/inquiries'
-    Method = 'Post'
-    Headers = @{ 'X-API-Key' = $key }
-    ContentType = 'application/json'
-    Body = '{"source":"form","external_id":"demo-001","raw_payload":{"message":"Could I book a demo?"}}'
-    UseBasicParsing = $true
-}
-$first = Invoke-WebRequest @request
-$first.StatusCode
-$first.Content
-$request.Body = '{"source":"form","external_id":"demo-001","raw_payload":{"message":"Changed"}}'
-$duplicate = Invoke-WebRequest @request
-$duplicate.StatusCode
-$duplicate.Content
-Remove-Variable key, request
+@'
+import httpx
+from app.config import get_settings
+
+headers = {"X-API-Key": get_settings().webhook_key()}
+with httpx.Client(base_url="http://127.0.0.1:8000", headers=headers, trust_env=False) as client:
+    for message in ("Could I book a demo?", "Changed"):
+        body = {"source": "form", "external_id": "demo-001", "raw_payload": {"message": message}}
+        response = client.post("/webhooks/inquiries", json=body)
+        print(response.status_code, response.json())
+'@ | .\.venv\Scripts\python.exe -
 ```
 
 ### Responses

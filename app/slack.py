@@ -1,9 +1,6 @@
-import os
-from pathlib import Path
-
 import httpx
-from dotenv import load_dotenv
 
+from .config import ConfigError, get_settings
 from .integrations import NETWORK_ERRORS, IntegrationError, retryable_status
 
 
@@ -15,10 +12,10 @@ def send_notification(message: str) -> None:
     if not isinstance(message, str) or not message.strip():
         raise SlackError("Slack notification message must be nonempty text.")
 
-    load_dotenv(Path(__file__).resolve().parents[1] / ".env")
-    webhook_url = os.getenv("SLACK_WEBHOOK_URL", "").strip()
-    if not webhook_url:
-        raise SlackError("SLACK_WEBHOOK_URL is required to send a notification.")
+    try:
+        webhook_url = get_settings().slack_url()
+    except ConfigError as error:
+        raise SlackError(str(error)) from None
 
     try:
         with httpx.Client(timeout=15.0, transport=httpx.HTTPTransport(retries=0)) as client:

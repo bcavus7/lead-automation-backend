@@ -4,6 +4,8 @@
 
 PostgreSQL holds both the queue and the processing results. The API and worker are separate Python processes sharing one `inquiries` table. A successful webhook response confirms persistence. Processing can finish later, even after the API stops.
 
+[Configuration](../app/config.py) selects development or production before loading settings. The database module builds its engine at import. The API validates its role during FastAPI lifespan startup, and the worker validates before its polling loop. Each integration uses the same validators on demand. See [required variables](../README.md#production-configuration).
+
 ## Processing flow
 
 1. The [webhook route](../app/webhook.py) checks the shared key before reading the request body, restricts the representation to UTF-8 JSON and counts incoming bytes up to 256 KiB. [FastAPI](../app/main.py) validates `InquiryCreate` and inserts a `pending` row. A conflict on `(source, external_id)` returns the stored row without scheduling new work.

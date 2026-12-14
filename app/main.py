@@ -1,4 +1,5 @@
 import logging
+from contextlib import asynccontextmanager
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Response, status
 from fastapi.security import APIKeyHeader
@@ -6,13 +7,20 @@ from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 
+from .config import get_settings
 from .database import SessionLocal
 from .models import Inquiry
 from .schemas import InquiryCreate, InquiryRead
 from .webhook import WebhookRoute
 
 
-app = FastAPI()
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    get_settings().validate_api()
+    yield
+
+
+app = FastAPI(lifespan=lifespan)
 # Declare the security scheme for OpenAPI. WebhookRoute verifies it before parsing.
 webhooks = APIRouter(
     route_class=WebhookRoute, dependencies=[Depends(APIKeyHeader(name="X-API-Key"))]

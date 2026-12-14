@@ -40,6 +40,8 @@ def pytest_configure(config):
     url = _database_url()
     guard = pytest.MonkeyPatch()
     config.add_cleanup(guard.undo)
+    guard.setenv("APP_ENV", "development")
+    guard.delenv("OPENAI_MODEL", raising=False)
     guard.setenv("PYTHON_DOTENV_DISABLED", "1")
     guard.setenv("DATABASE_URL", url.render_as_string(hide_password=False))
     for name in ("PGHOSTADDR", "PGSERVICE", "PGOPTIONS", "OPENAI_BASE_URL"):
