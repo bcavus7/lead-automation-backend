@@ -6,7 +6,7 @@ PostgreSQL holds both the queue and the processing results. The API and worker a
 
 ## Processing flow
 
-1. [FastAPI](../app/main.py) validates `InquiryCreate` and inserts a `pending` row. A conflict on `(source, external_id)` returns the stored row without scheduling new work.
+1. The [webhook route](../app/webhook.py) checks the shared key before reading the request body, restricts the representation to UTF-8 JSON and counts incoming bytes up to 256 KiB. [FastAPI](../app/main.py) validates `InquiryCreate` and inserts a `pending` row. A conflict on `(source, external_id)` returns the stored row without scheduling new work.
 2. The [worker](../app/worker.py) locks one eligible row, assigns a fresh UUID token and a five-minute lease, sets `processing`, clears the due time and commits. It passes the detached inquiry to the pipeline.
 3. The [pipeline](../app/pipeline.py) handles an abandoned claim through the [retry policy](operations.md#retries-and-recovery). For ordinary work it validates saved fields as `InquiryAnalysis`. If validation fails, it calls OpenAI with `raw_payload` and commits the resulting five analysis fields.
 4. The first matching business rule determines which external actions to take. When both apply, the worker saves the HubSpot contact ID before contacting Slack.

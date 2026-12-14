@@ -2,7 +2,7 @@
 
 Lead Automation accepts inquiries through a FastAPI webhook and stores them in PostgreSQL. A separate worker classifies each inquiry with OpenAI, extracts contact details, prepares a draft reply, and applies rules for HubSpot contact updates and Slack alerts. The worker saves drafts in the database and never sends them to customers.
 
-**Local development only.** The webhook is unauthenticated and can return stored customer data. Keep the API on loopback. Starting the worker can send data to external services and incur charges. For an offline walkthrough, use the [test suite](docs/testing.md).
+**Local development only.** The webhook requires a shared API key and can return stored customer data to any key holder. Keep the API on loopback. Starting the worker can send data to external services and incur charges. For an offline walkthrough, use the [test suite](docs/testing.md).
 
 ## Prerequisites and stack
 
@@ -36,13 +36,24 @@ Edit the ignored `.env` locally. The [example](.env.example) matches a fresh Com
 | Variable | Used for |
 | --- | --- |
 | `DATABASE_URL` | Required when importing the database configuration. Use `postgresql+psycopg://<user>:<encoded-password>@127.0.0.1:55432/lead_automation` for this Compose setup. |
+| `WEBHOOK_API_KEY` | Shared secret for `POST /webhooks/inquiries`. Send it in the `X-API-Key` header. |
 | `OPENAI_API_KEY` | Worker analysis when valid results are unavailable. |
 | `OPENAI_MODEL` | Defaults to `gpt-4.1-mini` when missing or blank. |
 | `HUBSPOT_ACCESS_TOKEN` | Looking up, creating and updating HubSpot contacts. Supply contact read and write access. |
 | `SLACK_WEBHOOK_URL` | Incoming webhook for the destination Slack channel. Treat the URL as a secret. |
 | `TEST_DATABASE_URL` | Pytest only. Set it in the shell for the separate `lead_automation_pytest` database. |
 
-The API can accept inquiries without integration credentials. Configure the required services before starting a worker. Missing credentials can send queued inquiries to `needs_review`.
+#### Generate a webhook key
+
+For local development, run this once after creating `.env`. It writes a URL-safe key generated from 32 random bytes to the ignored file without displaying it. It leaves an existing nonempty value alone.
+
+```powershell
+.\.venv\Scripts\python.exe -c "import secrets; from dotenv import dotenv_values, set_key; dotenv_values('.env').get('WEBHOOK_API_KEY') or set_key('.env', 'WEBHOOK_API_KEY', secrets.token_urlsafe(32))"
+```
+
+For a managed environment, inject a separate random secret per deployment through a secret manager. Keys must contain at least 32 printable ASCII characters without spaces. Never commit a key or put it in a URL. Give it only to trusted senders through a secure channel. Restart the API after configuration changes. A missing or invalid server key disables webhook intake with `503`. Health checks remain public.
+
+The worker uses separate service credentials. Configure them before starting a worker. Missing credentials can send queued inquiries to `needs_review`.
 
 ### 3. Start PostgreSQL and initialize the schema
 
@@ -87,6 +98,7 @@ Use `Ctrl+C` in each window to stop the processes. See [safe shutdown](docs/oper
 ```text
 app/
   main.py                       HTTP routes
+  webhook.py                    Authentication, request limits and safe validation errors
   database.py, models.py        Database sessions and Inquiry model
   init_db.py                    Explicit schema setup and upgrades
   schemas.py                    Request, response and analysis validation

@@ -4,7 +4,9 @@ This is a local development backend. The following gaps need decisions or additi
 
 ## Intake and data protection
 
-The [webhook](api.md) accepts unauthenticated JSON. There is no sender verification, tenant isolation, replay window, application rate limit or explicit body-size limit. Duplicate keys protect against a second insert but can disclose the original payload and results to another caller. Validation errors can also echo input. Keep the service on loopback and use synthetic data.
+The [webhook](api.md) checks one shared key for the deployment. Any holder can submit any source and retrieve an existing payload and results by repeating its identifiers. There is no per-sender authorization, tenant isolation, provider signature, replay window or automatic key rotation. Duplicate handling prevents a second insert but cannot prove who submitted a request.
+
+The application caps each webhook body at 256 KiB and sanitizes validation errors. It does not enforce rate limits, connection timeouts at the edge or TLS. Health and API documentation routes remain public. Keep development on loopback. Require HTTPS beyond loopback, redact the key header in proxies and tracing systems, and avoid logging request and response bodies.
 
 Raw payloads, extracted contacts and drafts are stored in PostgreSQL. The worker can send the entire payload to OpenAI, extracted properties to HubSpot and limited inquiry metadata to Slack. Confirm consent, permitted destinations, retention, deletion and access controls. OpenAI `store=False` alone does not establish a data governance policy.
 
@@ -35,6 +37,6 @@ A nonblank extracted email can trigger a CRM update without verification of addr
 
 **Client rules.** Confirm the confidence threshold, spam precedence, urgency criteria, CRM overwrite policy and Slack destination. Define what qualifies as a high-value sale and how to route or escalate it. No client-specific high-value rule exists.
 
-**Security and deployment.** Establish authenticated intake, transport encryption, request limits, restricted database and provider privileges, secret management and rotation. Define a deployment process for both Python processes, including supervision, graceful shutdown, schema changes and rollback. The sample Compose credentials and volume are for local use.
+**Security and deployment.** Decide which senders may share access and whether signed requests are needed. Establish transport encryption, traffic controls, restricted database and provider privileges, secret management and rotation. Define a deployment process for both Python processes, including supervision, graceful shutdown, schema changes and rollback. The sample Compose credentials and volume are for local use.
 
 **Operations.** Define monitoring for queue age, retry volume, expired leases, review backlog, failed notifications and provider costs. Assign alert ownership, protect logs, schedule backups and rehearse restores. The repository provides no automated production monitoring or recovery runbook for these tasks.

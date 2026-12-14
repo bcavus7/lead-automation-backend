@@ -60,11 +60,16 @@ On retry, saved [checkpoints](architecture.md#concurrency-and-resumption) determ
 
 ## Logs and troubleshooting
 
+Only one webhook key is active per API process. To rotate it, coordinate a change with every sender, replace the secret in the deployment configuration, restart all API processes and update the senders. Old credentials then fail with `401`. Neither health check confirms webhook configuration.
+
 The worker uses Python logging at INFO level for startup, shutdown and final statuses. Warnings include scheduled retries, failed renewals and lost ownership. The webhook logs the database exception class on persistence failures. The application suppresses HTTPX INFO logs to avoid exposing URLs. Keep logs private and avoid sharing environment values, payloads or raw provider errors.
 
 | Symptom | Check |
 | --- | --- |
 | Import fails with `DATABASE_URL` | Check the repository-root `.env` and any PowerShell override in the process launching the app. |
+| Webhook returns 401 | Supply exactly one `X-API-Key` header matching the server secret. Check for stale configuration without printing the header. |
+| Webhook returns 503 with `Webhook authentication unavailable` | Check the [key requirements](../README.md#generate-a-webhook-key) and environment overrides, then restart the API. |
+| Webhook returns 400, 413, 415 or 422 | Check framing, byte size, media type, encoding and [input constraints](api.md#post-webhooksinquiries). |
 | `/health/db` returns 503 | Run `docker compose ps db` and `docker compose logs --tail 50 db`. Check readiness, credentials and host port `55432`. Inside the container PostgreSQL uses `5432`. |
 | Database check succeeds but submissions return 503 or claiming fails | `SELECT 1` does not check the table, columns or write privileges. Inspect `\d inquiries` and follow the upgrade steps. |
 | Pending rows stay pending | Confirm the worker is running against the same database, inspect due times and check for claim errors. |

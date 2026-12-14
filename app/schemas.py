@@ -1,19 +1,30 @@
 from typing import Literal, Self
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
 
 from .models import InquiryStatus
 
 
 class InquiryCreate(BaseModel):
+    external_id: str = Field(min_length=1, max_length=255)
+    source: str = Field(min_length=1, max_length=100)
+    raw_payload: dict[str, JsonValue]
+
+    @field_validator("external_id", "source")
+    @classmethod
+    def nonblank_identifier(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Identifier must not be blank.")
+        return value
+
+
+class InquiryRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    # Stored identifiers can predate the webhook's intake restrictions.
     external_id: str
     source: str
     raw_payload: dict[str, JsonValue]
-
-
-class InquiryRead(InquiryCreate):
-    model_config = ConfigDict(from_attributes=True)
-
     id: int
     status: InquiryStatus
     intent: str | None
