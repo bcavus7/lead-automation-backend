@@ -8,7 +8,9 @@ The [webhook](api.md) checks one shared key for the deployment. Any holder can s
 
 The application caps each webhook body at 256 KiB and sanitizes validation errors. It does not enforce rate limits, connection timeouts at the edge or TLS. Health and API documentation routes remain public. Keep development on loopback. Require HTTPS beyond loopback, redact the key header in proxies and tracing systems, and avoid logging request and response bodies.
 
-Raw payloads, extracted contacts and drafts are stored in PostgreSQL. The worker can send the entire payload to OpenAI, extracted properties to HubSpot and limited inquiry metadata to Slack. Confirm consent, permitted destinations, retention, deletion and access controls. OpenAI `store=False` alone does not establish a data governance policy.
+Raw payloads, extracted contacts and drafts are stored in PostgreSQL. OpenAI receives [selected text and sender fields](architecture.md#ai-input-and-output), which can still include personal information. HubSpot receives extracted properties and Slack receives limited inquiry metadata. Confirm consent, permitted destinations, retention, deletion and access controls. OpenAI `store=False` alone does not establish a data governance policy.
+
+Intake accepts arbitrary JSON objects. The AI selector only follows [recognized fields and containers](architecture.md#ai-input-and-output). Arrays of form entries, arbitrary nested objects, attachments and provider-specific field IDs need upstream mapping. Unsupported structures under recognized keys go to review. Unrecognized keys are omitted and may contain relevant context. Pattern checks can miss secrets in free text, obscure formats, encoded material or other languages. They can also flag benign content. Remove unnecessary data upstream. The original record remains accessible through authenticated duplicate submissions.
 
 ## Delivery and recovery
 
@@ -18,9 +20,11 @@ The retry budget is shared and bounded. There is no automatic replay for termina
 
 ## Drafts and contact accuracy
 
-Structured output validates fields and allowed values. Classification, confidence and extracted details can still be wrong. Instructions tell the model to ignore embedded instructions and avoid unsupported promises, prices, refunds and follow-up commitments. Review drafts before use. The application never sends them.
+Separate instructions, local screening and disabled tools reduce prompt injection risk. A persuasive or obfuscated instruction can still influence classification, urgency or extraction. Structured output and source matching cannot rule out hallucinations, misleading context or deliberately false sender information. Model confidence is self-reported.
 
-A nonblank extracted email can trigger a CRM update without verification of address ownership. Splitting a name at its first space is approximate. Nonempty extracted properties can overwrite existing contact values.
+Draft checks use English wording and nearby words to flag implied benefits. They can reject a neutral phrase or miss a paraphrase, a distant qualifier or an invented fact. Short names also occur as ordinary words. The targeted check looks for them after common greetings or thanks with punctuation, a line break or the end of the draft. It can miss other uses and unusual formatting. Review every draft before use. The application never sends replies.
+
+Explicit sender fields and recognizable first-person statements provide attribution only. The worker avoids treating “I am…” alone as a contradiction because it often describes a need or interest. This can miss an introduction using that wording. Quoted statements, aliases, unusual phrasing and other languages can also lead to missed conflicts or unnecessary review. No email or phone ownership check is performed. Splitting a name at its first space is approximate. Nonempty extracted properties can overwrite existing contact values.
 
 ## Human review
 

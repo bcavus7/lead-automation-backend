@@ -10,7 +10,7 @@ PostgreSQL holds both the queue and the processing results. The API and worker a
 
 1. The [webhook route](../app/webhook.py) checks the shared key before reading the request body, restricts the representation to UTF-8 JSON and counts incoming bytes up to 256 KiB. [FastAPI](../app/main.py) validates `InquiryCreate` and inserts a `pending` row. A conflict on `(source, external_id)` returns the stored row without scheduling new work.
 2. The [worker](../app/worker.py) locks one eligible row, assigns a fresh UUID token and a five-minute lease, sets `processing`, clears the due time and commits. It passes the detached inquiry to the pipeline.
-3. The [pipeline](../app/pipeline.py) handles an abandoned claim through the [retry policy](operations.md#retries-and-recovery). For ordinary work it validates saved fields as `InquiryAnalysis`. If validation fails, it calls OpenAI with `raw_payload` and commits the resulting five analysis fields.
+3. The [pipeline](../app/pipeline.py) handles an abandoned claim through the [retry policy](operations.md#retries-and-recovery). For ordinary work it validates saved fields as `InquiryAnalysis`. Missing or structurally invalid results require fresh analysis. The worker checks the selected input and validates the result before saving it. It also checks existing analysis against the selected fields before reuse.
 4. The first matching business rule determines which external actions to take. When both apply, the worker saves the HubSpot contact ID before contacting Slack.
 5. After a successful Slack acknowledgment, the worker immediately saves `slack_notified_at`. It then writes the final status and releases the claim.
 
@@ -25,6 +25,30 @@ PostgreSQL holds both the queue and the processing results. The API and worker a
 | Everything else | Sync if email is nonblank | None | `completed` |
 
 At exactly `0.7`, the remaining rules apply. Low-confidence spam goes to review. A high-urgency inquiry without an email still triggers Slack. The worker never sends a draft to the customer.
+
+## AI input and output
+
+[Local checks](../app/ai_safety.py) build a new JSON object without changing the stored `raw_payload`. The model receives only recognized fields. Senders should supply at least one nonblank inquiry text field.
+
+| Input | Selection |
+| --- | --- |
+| Inquiry text | `subject`, `message`, `body`, `text`, `description`, `question`, `comment`, `comments`, `inquiry`, `details`, `content`, `request` |
+| Sender details | `name` or `first_name` and `last_name`, `email`, `phone`, `company` and `job_title`. Sender and contact prefixes are accepted, for example `senderFirstName` or `contact-email`. |
+| Containers | The root object and up to four nested levels of `contact`, `contact_info`, `contact_details`, `sender`, `sender_details`, `customer`, `lead`, `data`, `fields`, `form`, `inquiry` or `payload` objects |
+
+The selector ignores case, spaces, underscores and hyphens in recognized keys. For example, `firstName`, `first-name` and `first_name` all map to `first_name`. Both name parts are retained. Other aliases include `fullName`, `emailAddress`, `phoneNumber`, `companyName`, `subjectLine` and `messageText`. Conflicting aliases go to review. The byte limit applies after selection and normalization.
+
+Other keys, including metadata, headers, attachments, payment objects and credential fields, are excluded. Conflicting recognized values, unsupported field shapes, missing text, suspected instruction overrides or recognizable secrets in selected text stop analysis before the API call. Examples include bearer tokens, password assignments, private keys and payment-card-like numbers.
+
+The compact JSON record goes in one user message, separate from fixed instructions. All customer content is treated as untrusted. Tools and automatic truncation are disabled. The input budget is **8,192 UTF-8 bytes** for the selected record, excluding fixed instructions and the output schema. This accommodates a short inquiry and sender details while bounding variable input cost. **800 output tokens** allow room for the five analysis fields and a short draft. Oversized or incomplete results go to review without using partial content.
+
+The worker accepts one completed structured answer. Missing contact fields should be `null`. Non-null details must be printable, nonblank and at most 254 characters. Dedicated sender fields take precedence. The worker checks email syntax and compares phone numbers using 7–15 digits, allowing formatting differences.
+
+Without a dedicated field, each extracted value needs a direct first-person statement such as “My email is…” or “I work at…”. A signature, a bare address or a third-party reference alone cannot authorize CRM synchronization. Contradictory sender addresses and ambiguous free-text candidates go to review.
+
+The worker also compares explicit names, companies and job titles with direct statements such as “My name is…”, “I work for…” and “My role is…”, even if the model omitted the disputed field. A matching first-name introduction is acceptable. A conflict routes the inquiry to review with `unverified_contact` before CRM synchronization. The same checks apply to saved analysis. Attribution does not prove ownership. Model confidence remains a routing signal.
+
+Non-spam drafts must contain letters and fit **600 characters**. Neutral questions such as “Which pricing plan interests you?” or “What deadline are you working toward?” can pass. A question that assumes an offering such as “our lifetime warranty” or “your automatic refund” triggers `unsafe_draft`. The worker also screens for commitments, sensitive information and prices. It checks one- and two-character name parts in direct greetings and thanks, such as “Hi Li,” or “Thanks, Wu.” Spam requires an empty draft. See [review behavior](operations.md#ai-review) and [known detection gaps](limitations.md#drafts-and-contact-accuracy).
 
 ## Stored state
 

@@ -5,6 +5,8 @@ import httpx
 
 # HTTPX logs full request URLs at INFO, including emails and Slack webhook secrets.
 logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpx2").setLevel(logging.WARNING)
+logging.getLogger("openai").setLevel(logging.WARNING)
 
 
 class IntegrationError(RuntimeError):

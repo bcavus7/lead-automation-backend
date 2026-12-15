@@ -62,16 +62,16 @@ Choose one line to run an individual module. Replace `-q` with `-vv -x` to show 
 
 ## Current coverage
 
-The **227 collected cases** include parameterized examples. These counts describe tested behaviors and do not measure line coverage.
+The **401 collected cases** include parameterized examples. These counts describe tested behaviors and do not measure line coverage.
 
 | Module | Cases | Behaviors |
 | --- | ---: | --- |
 | [API](../tests/test_api.py) | 62 | Public health checks, key enforcement, streamed byte limits, media types, identifier bounds, legacy response compatibility, sanitized errors, persistence, duplicate races and rollback |
 | [Configuration](../tests/test_config.py) | 72 | Environment selection, development defaults, process precedence, role checks, database TLS options, rejected connection overrides and secret redaction |
-| [OpenAI](../tests/test_llm.py) | 21 | SDK parsing, null contacts, invalid output, refusals, missing key and error classification |
+| [OpenAI](../tests/test_llm.py) | 175 | SDK parsing, prompt separation, normalized fields, sensitive content, byte and token limits, conflicting sender claims, neutral questions, implied benefits, short-name greetings, refusals and error classification |
 | [HubSpot](../tests/test_crm.py) | 21 | Create, update, conflict recovery, omitted fields, missing email, ownership loss and errors |
 | [Slack](../tests/test_slack.py) | 16 | Plain text, preview flags, blank messages, credentials, acknowledgments and errors |
-| [Pipeline](../tests/test_pipeline.py) | 23 | Rule order, review alerts, retry limits, checkpoint reuse, ownership and saved results |
+| [Pipeline](../tests/test_pipeline.py) | 43 | Rule order, sanitized review categories, retry limits, checkpoint reuse, rejection of unsafe drafts and conflicting sender details before CRM, ownership and saved results |
 | [Worker](../tests/test_worker.py) | 12 | Polling, due times, locking, concurrent claims, heartbeat, recovery and stale workers |
 
 ## Isolation and limits

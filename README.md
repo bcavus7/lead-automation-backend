@@ -2,6 +2,8 @@
 
 Lead Automation accepts inquiries through a FastAPI webhook and stores them in PostgreSQL. A separate worker classifies each inquiry with OpenAI, extracts contact details, prepares a draft reply, and applies rules for HubSpot contact updates and Slack alerts. The worker saves drafts in the database and never sends them to customers.
 
+For reliable intake, put the customer's request in `raw_payload.message` and sender details in `raw_payload.contact`. The worker selects recognized fields for OpenAI and leaves the stored payload unchanged. [AI safety checks](docs/architecture.md#ai-input-and-output) can send a valid webhook submission to human review before any CRM update.
+
 **Local development only.** The webhook requires a shared API key and can return stored customer data to any key holder. Keep the API on loopback. Starting the worker can send data to external services and incur charges. For an offline walkthrough, use the [test suite](docs/testing.md).
 
 ## Prerequisites and stack
@@ -131,6 +133,7 @@ app/
   database.py, models.py        Database sessions and Inquiry model
   init_db.py                    Explicit schema setup and upgrades
   schemas.py                    Request, response and analysis validation
+  ai_safety.py                  Model input selection, contact evidence and draft checks
   worker.py, pipeline.py        Claiming, processing and recovery
   llm.py, crm.py, slack.py      External service clients
   integrations.py               Shared integration errors and logging safeguards

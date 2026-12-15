@@ -14,6 +14,10 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 
 
 TEST_DB = "lead_automation_pytest"
+SENDER = {
+    "name": "Jamie Van Doe", "email": "jamie+test@example.com",
+    "company": "Example", "phone": "555-0100", "job_title": "Tester",
+}
 
 
 def _database_url():
@@ -98,8 +102,9 @@ class InquiryStore:
 
     def add(self, **fields):
         with self.sessions.begin() as session:
+            fields.setdefault("raw_payload", {"message": "synthetic", "contact": SENDER})
             row = self.model(
-                source="pytest", external_id=uuid4().hex, raw_payload={"message": "synthetic"},
+                source="pytest", external_id=uuid4().hex,
                 **fields,
             )
             session.add(row)
@@ -161,10 +166,7 @@ def analysis():
 
     return InquiryAnalysis(
         intent="support", urgency="medium", confidence=0.9,
-        extracted_data={
-            "name": "Jamie Van Doe", "email": "jamie+test@example.com",
-            "company": "Example", "phone": "555-0100", "job_title": "Tester",
-        },
+        extracted_data=SENDER,
         draft_reply="Thanks for the details. Which version are you using?",
     )
 

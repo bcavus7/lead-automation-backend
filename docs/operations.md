@@ -52,6 +52,25 @@ The delays are minimums. Polling and queue depth can add time. A five-minute lea
 
 On retry, saved [checkpoints](architecture.md#concurrency-and-resumption) determine which stages can be skipped. Repeated submissions do not reset retry counts.
 
+### AI review
+
+The worker records a fixed category in `last_error`, for example `Inquiry analysis failed (unsafe_draft).`. The same reason appears in the best-effort Slack review alert. Error text from the provider and customer content are excluded.
+
+| Category | Meaning |
+| --- | --- |
+| `sensitive_input` | Selected text appears to contain a secret or sensitive identifier. |
+| `suspected_prompt_injection` | Selected text appears to direct the model or override its instructions. |
+| `oversized_input` | Selected JSON exceeded 8,192 UTF-8 bytes. |
+| `ambiguous_content` | Missing text, conflicting fields or unsupported structure in recognized fields. |
+| `unverified_contact` | Invalid, ambiguous or insufficiently attributed sender details. |
+| `unsafe_draft` | A draft failed local content or length checks. |
+| `invalid_model_response` | Refusal, incomplete generation, output limit or malformed structured answer. |
+| `provider_failure` | Service configuration, transport or provider error. Temporary failures follow the usual retry schedule. |
+
+Permanent failures and exhausted retries move to `needs_review`. The worker skips CRM and does not save rejected new results. Previously saved fields and delivery checkpoints remain in place. A high confidence score cannot override these checks.
+
+For these rows, use an authorized environment to compare the original submission with the [input and output rules](architecture.md#ai-input-and-output). Check for unrecognized field names, missing text, oversize messages or conflicting contacts. Avoid copying customer data into logs, Slack or another AI request. The sanitized error intentionally omits the underlying content. Temporary provider failures still use the normal retry budget.
+
 ### Slack and review
 
 - Low-confidence, unknown-intent and high-urgency alerts use the normal retry budget for temporary Slack failures.

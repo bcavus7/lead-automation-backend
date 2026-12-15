@@ -50,6 +50,8 @@ All three fields are required by [InquiryCreate](../app/schemas.py).
 - `raw_payload` must be a JSON object. It can be empty or include nested JSON values. No specific contact or message key is required. Avoid NUL characters, unpaired Unicode surrogates and non-finite numbers.
 - Extra top-level fields are ignored. Callers cannot set the processing status.
 
+Webhook acceptance only confirms storage. For later [AI analysis](architecture.md#ai-input-and-output), prefer a plain-text `raw_payload.message` and put sender fields under `raw_payload.contact`. Omit credentials, payment details and unrelated metadata at the source. The original payload is stored and returned even when the worker excludes fields from the model request.
+
 ### Example submission
 
 Use a fresh synthetic inquiry ID and a disposable development database. Stop all workers first. This creates a real pending row that a worker can process later. Use [automated tests](testing.md) for an isolated exercise.

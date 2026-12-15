@@ -6,6 +6,7 @@ from pydantic import ValidationError
 from sqlalchemy import func, update
 from sqlalchemy.exc import SQLAlchemyError
 
+from .ai_safety import prepare_input, validate_analysis
 from .crm import CRMError, upsert_contact
 from .database import SessionLocal
 from .llm import InquiryAnalysisError, analyze_inquiry
@@ -140,6 +141,10 @@ def _run(inquiry: Inquiry, abandoned: bool) -> None:
             _renew(inquiry)
             analysis = analyze_inquiry(inquiry.raw_payload)
             _save_progress(inquiry, **analysis.model_dump())
+        else:
+            # Legacy checkpoints passed schema validation before the safety checks existed.
+            fields, _ = prepare_input(inquiry.raw_payload)
+            validate_analysis(analysis, fields)
 
         if analysis.confidence < 0.7 or analysis.intent == "unknown":
             reason = "Low confidence" if analysis.confidence < 0.7 else "Unknown intent"
@@ -158,7 +163,8 @@ def _run(inquiry: Inquiry, abandoned: bool) -> None:
 
         _finish(inquiry, InquiryStatus.COMPLETED)
     except InquiryAnalysisError as error:
-        _handle_failure(inquiry, None, "Inquiry analysis failed.", retryable=error.retryable)
+        reason = f"Inquiry analysis failed ({error.category.value})."
+        _handle_failure(inquiry, None, reason, retryable=error.retryable)
     except CRMError as error:
         _handle_failure(inquiry, analysis, "CRM sync failed.", retryable=error.retryable)
     except SlackError as error:

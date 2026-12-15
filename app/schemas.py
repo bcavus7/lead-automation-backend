@@ -41,6 +41,8 @@ class InquiryRead(BaseModel):
 
 
 class ExtractedData(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
     name: str | None
     email: str | None
     phone: str | None
@@ -49,6 +51,8 @@ class ExtractedData(BaseModel):
 
 
 class InquiryAnalysis(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
     intent: Literal["sales", "support", "billing", "general", "spam", "unknown"]
     urgency: Literal["low", "medium", "high"]
     confidence: float = Field(ge=0, le=1, strict=True)
