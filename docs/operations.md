@@ -6,7 +6,7 @@ Follow the [setup and launch commands](../README.md#local-setup) from the reposi
 
 The API accepts submissions while the worker is offline. The worker can process existing rows without the API. Each worker processes one row at a time and waits five seconds when idle or after a database error during claiming. There is no dry-run mode.
 
-For a planned stop, press `Ctrl+C` in the API window to stop intake. Press `Ctrl+C` in each worker window and wait for `Inquiry worker stopped`. The worker finishes its current attempt before exiting. Then stop PostgreSQL.
+For a planned stop, press `Ctrl+C` in the API window to stop intake. Press `Ctrl+C` in each worker window and wait for the `worker_stopped` event. The worker finishes its current attempt before exiting. Then stop PostgreSQL.
 
 ```powershell
 docker compose stop db
@@ -153,9 +153,36 @@ Rotate secrets through the deployment secret store and restart the processes tha
 
 Only one key per role is active per API process. Rotate admin and webhook keys independently. Coordinate with the affected operators or senders, replace the relevant deployment secret and restart every API process. Revoke admin access by removing its key and restarting the API. Neither health check confirms key configuration.
 
+## Monitoring and alerts
+
+Start with a one-minute polling interval. From an authorized PowerShell session with the operator key injected, read the [snapshot](api.md#get-adminmonitoring) on loopback.
+
+```powershell
+$headers = @{ 'X-Admin-API-Key' = $env:ADMIN_API_KEY }
+$snapshot = Invoke-RestMethod -Uri 'http://127.0.0.1:8000/admin/monitoring' -Headers $headers
+$snapshot.metrics
+$snapshot.metrics.status_counts
+```
+
+Use HTTPS and private networking beyond loopback. This key also authorizes mutations. Restrict access to the poller and redact headers. Choose a monitoring platform and configure actual alerts at deployment. The following starting points assume a small installation. Tune them to measured throughput, expected bursts and response targets.
+
+| Signal | Suggested trigger and investigation |
+| --- | --- |
+| Public health | Two consecutive failures. Check API process and networking for `/health`, then PostgreSQL availability for `/health/db`. Neither route contacts providers. |
+| Protected snapshot | Investigate a schema mismatch immediately. Check deployment versions and [upgrade instructions](#schema-upgrades). For `401` or an authentication `503`, check operator key injection. |
+| Pending backlog | Investigate if `ready_pending` grows for five minutes or exceeds 25 for five minutes. `pending_backlog` includes delayed retries. `oldest_pending_age_seconds` uses original creation time for all pending rows and is null when empty. Above 300 seconds, check due times and worker capacity. A manual retry may already be older. |
+| Retries | `scheduled_retries` counts pending rows with a schedule plus unclaimed scheduled terminal alerts (`scheduled_review_retries`). `due_retries` counts schedules due now. If due retries persist for five minutes, inspect worker logs, provider rejection events and backoff. |
+| Leases | Investigate any expired count persisting across two polls. Processing rows with missing or elapsed leases count toward `expired_processing_leases`. Claimed review alerts with missing or elapsed leases count separately toward `expired_review_leases`. Check stalled processes, database reachability and renewal failures. |
+| Notifications | Investigate any increase in `uncertain_notifications` immediately. Investigate new `failed_notifications` (failed or exhausted) within five minutes. Count urgency and review outcomes separately across all rows, including resolved cases. One row can contribute twice. Legacy timestamps alone contribute neither. Follow [Slack recovery](#slack-and-review) before resending. |
+| Review queue | Check new `failed` rows immediately and triage `needs_review` at least every 15 minutes during staffed hours. Use the review queue for individual cases. |
+
+Counts describe current state and can decrease. An idle or moving queue cannot establish worker liveness. Monitor each worker process independently through the deployment supervisor, including exits and restart loops. Check database load before shortening the interval because each snapshot checks the schema and scans the inquiry table.
+
 ## Logs and troubleshooting
 
-The worker uses Python logging at INFO level for startup, shutdown and final statuses. Warnings include scheduled retries, failed renewals and lost ownership. The webhook logs the database exception class on persistence failures. The application suppresses HTTPX INFO logs to avoid exposing URLs. Keep logs private and avoid sharing environment values, payloads or raw provider errors.
+The API and worker emit JSON messages through the Python logger `app.events`. Each has a UTC timestamp, level and event name. Filter by numeric `inquiry_id` to follow a submission from `inquiry_received` or `inquiry_duplicate` through claims, checkpoints and `processing_finished`. Retry events include `retry_count`, `delay_seconds`, status and a controlled reason. Look for `claim_failed`, `claim_lost`, `lease_renewal_failed` and `checkpoint_failed` when progress stalls.
+
+Application events omit headers, operator reasons, payloads, drafts, provider IDs, exception text and claim tokens. Keep logs private and set retention at deployment. Server access logs, proxies and third-party handlers have separate settings. Avoid request bodies, query-string secrets, debug logging and attached exception locals.
 
 | Symptom | Check |
 | --- | --- |

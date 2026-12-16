@@ -13,13 +13,14 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from .config import get_settings
 from .database import SessionLocal
+from .events import log_event
 from .failures import REANALYZE, RETRYABLE, safe_error
 from .models import Inquiry, InquiryAction, InquiryStatus
+from .monitoring import monitoring
 from .schemas import InquiryAnalysis, InquiryRead
 from .webhook import ProtectedRoute
 
 
-logger = logging.getLogger(__name__)
 REVIEW = (InquiryStatus.NEEDS_REVIEW, InquiryStatus.FAILED)
 
 
@@ -35,10 +36,10 @@ class AdminRoute(ProtectedRoute):
             except HTTPException as exc:
                 response = JSONResponse({"detail": exc.detail}, exc.status_code, headers=exc.headers)
             except SQLAlchemyError:
-                logger.error("Administrative database operation failed")
+                log_event("admin_database_failed", level=logging.ERROR, database_error=True)
                 response = JSONResponse({"detail": "Database unavailable"}, 503)
             except Exception:
-                logger.error("Administrative request failed")
+                log_event("admin_request_failed", level=logging.ERROR)
                 response = JSONResponse({"detail": "Administrative request failed"}, 500)
             response.headers["Cache-Control"] = "no-store"
             return response
@@ -47,11 +48,12 @@ class AdminRoute(ProtectedRoute):
 
 
 router = APIRouter(
-    prefix="/admin/inquiries",
+    prefix="/admin",
     route_class=AdminRoute,
     dependencies=[Depends(APIKeyHeader(name="X-Admin-API-Key", scheme_name="AdminAPIKey"))],
     responses={401: {"description": "Unauthorized"}, 503: {"description": "Admin access or database unavailable"}},
 )
+router.add_api_route("/monitoring", monitoring, methods=["GET"])
 InquiryId = Annotated[int, Path(ge=1, le=2147483647)]
 Limit = Annotated[int, Query(ge=1, le=100)]
 Offset = Annotated[int, Query(ge=0, le=2147483647)]
@@ -151,7 +153,7 @@ def redact(value, secrets: tuple[str, ...]):
     return value
 
 
-@router.get("")
+@router.get("/inquiries")
 def queue(status: InquiryStatus | None = None, limit: Limit = 25, offset: Offset = 0) -> Page[Summary]:
     statement = (
         select(Inquiry.id, Inquiry.status, Inquiry.last_error, Inquiry.retry_count,
@@ -167,7 +169,7 @@ def queue(status: InquiryStatus | None = None, limit: Limit = 25, offset: Offset
         return Page(items=items, limit=limit, offset=offset, has_more=len(rows) > limit)
 
 
-@router.get("/{id}")
+@router.get("/inquiries/{id}")
 def inspect_inquiry(id: InquiryId) -> Detail:
     with SessionLocal() as session:
         inquiry = session.get(Inquiry, id)
@@ -182,7 +184,7 @@ def inspect_inquiry(id: InquiryId) -> Detail:
         return Detail.model_validate(data)
 
 
-@router.get("/{id}/actions")
+@router.get("/inquiries/{id}/actions")
 def history(id: InquiryId, limit: Limit = 25, offset: Offset = 0) -> Page[ActionRead]:
     with SessionLocal() as session:
         if session.scalar(select(Inquiry.id).where(Inquiry.id == id)) is None:
@@ -259,14 +261,16 @@ def apply_action(id: int, action: Action, body: Reason) -> ActionRead:
         )
         session.add(entry)
         session.flush()
-        return ActionRead.model_validate(entry)
+        result = ActionRead.model_validate(entry)
+    log_event("admin_retry" if action == "retry" else "admin_resolve", id, status=result.new_status)
+    return result
 
 
-@router.post("/{id}/resolve", responses={409: {"description": "Invalid transition"}})
+@router.post("/inquiries/{id}/resolve", responses={409: {"description": "Invalid transition"}})
 def resolve(id: InquiryId, body: Reason) -> ActionRead:
     return apply_action(id, "resolve", body)
 
 
-@router.post("/{id}/retry", responses={409: {"description": "Ineligible retry"}})
+@router.post("/inquiries/{id}/retry", responses={409: {"description": "Ineligible retry"}})
 def retry(id: InquiryId, body: Reason) -> ActionRead:
     return apply_action(id, "retry", body)

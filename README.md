@@ -42,7 +42,7 @@ Edit the ignored `.env` locally. The [example](.env.example) matches a fresh Com
 | `APP_ENV` | Set in the process environment. Accepts `development` (default) or `production`. Other names prevent startup. |
 | `DATABASE_URL` | Required by the API, worker and schema initializer. Use `postgresql+psycopg://<user>:<encoded-password>@127.0.0.1:55432/lead_automation` for this Compose setup. |
 | `WEBHOOK_API_KEY` | Shared secret for `POST /webhooks/inquiries`. Send it in the `X-API-Key` header. |
-| `ADMIN_API_KEY` | Optional shared operator secret for `/admin/inquiries`. Send only in `X-Admin-API-Key`. |
+| `ADMIN_API_KEY` | Optional shared operator secret for `/admin/inquiries` and [monitoring](docs/operations.md#monitoring-and-alerts). Send only in `X-Admin-API-Key`. |
 | `OPENAI_API_KEY` | Worker analysis when valid results are unavailable. |
 | `OPENAI_MODEL` | Defaults to `gpt-4.1-mini` when missing or blank. |
 | `HUBSPOT_ACCESS_TOKEN` | Looking up, creating and updating HubSpot contacts. Supply contact read and write access. |
@@ -142,6 +142,7 @@ For example, append `?sslmode=verify-full&sslrootcert=/etc/tls/root.crt` to a da
 app/
   main.py                       Health, webhook and router registration
   admin.py                      Review queue, inspection, recovery and history
+  monitoring.py, events.py      Read-only operational metrics and sanitized JSON events
   config.py                     Environment selection, settings and startup validation
   webhook.py                    Authentication, request limits and safe validation errors
   database.py, models.py        Database sessions, inquiries and action history
@@ -152,7 +153,7 @@ app/
   failures.py                   Controlled worker and operator failure reasons
   llm.py, crm.py, slack.py      External service clients
   integrations.py               Shared integration errors and logging safeguards
-tests/                          Pytest fixtures and ten test modules
+tests/                          Pytest fixtures and eleven test modules
 docs/                           Developer and operator guides
 docker-compose.yml              Local PostgreSQL service
 .env.example                    Sample application settings
@@ -164,7 +165,7 @@ requirements-dev.txt            Runtime requirements plus Pytest
 
 - [Architecture](docs/architecture.md) covers processing decisions, ownership and checkpoints.
 - [API](docs/api.md) includes a synthetic webhook request, responses and duplicate handling.
-- [Operations](docs/operations.md) covers service control, queue inspection, recovery and troubleshooting.
+- [Operations](docs/operations.md) covers service control, monitoring, alert thresholds, queue inspection, recovery and troubleshooting.
 - [Backup and recovery](docs/recovery.md) includes PowerShell commands for a custom PostgreSQL archive and a separate verification database.
 - [Testing](docs/testing.md) explains database isolation and the test commands.
 - [Limitations](docs/limitations.md) lists deployment gaps and decisions to confirm with clients.

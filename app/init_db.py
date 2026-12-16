@@ -114,18 +114,53 @@ def _baseline(connection: Connection) -> None:
 MIGRATIONS = (_baseline,)
 
 
+def _select_schema(connection: Connection) -> str:
+    # Raw SQL must target the same schema as SQLAlchemy's translated DDL.
+    mapping = connection.get_execution_options().get("schema_translate_map") or {}
+    schema = mapping.get(None) or connection.scalar(text("SELECT current_schema()"))
+    if not schema:
+        raise MigrationError("No target schema selected.")
+    original = connection.scalar(text("SHOW search_path"))
+    connection.execute(text("SELECT set_config('search_path', quote_ident(:schema), true)"), {"schema": schema})
+    if connection.scalar(text("SELECT current_schema()")) != schema:
+        raise MigrationError("Target schema is unavailable.")
+    return original
+
+
+def _versions(connection: Connection) -> list[int]:
+    history = inspect(connection)
+    columns = history.get_columns("schema_migrations")
+    if not any(c["name"] == "version" for c in columns):
+        raise MigrationError("Unsupported migration history table.")
+    versions = list(connection.scalars(
+        text("SELECT version FROM schema_migrations ORDER BY version LIMIT :limit"),
+        {"limit": len(MIGRATIONS) + 1},
+    ))
+    if len(versions) > len(MIGRATIONS) or versions != list(range(1, len(versions) + 1)):
+        raise MigrationError("Unsupported schema version or incomplete migration history.")
+    if (
+        {c["name"]: c["type"].compile(dialect=connection.dialect) for c in columns}
+        != {"version": "INTEGER", "applied_at": "TIMESTAMP WITH TIME ZONE"}
+        or any(c["nullable"] for c in columns)
+        or history.get_pk_constraint("schema_migrations")["constrained_columns"] != ["version"]
+    ):
+        raise MigrationError("Unsupported migration history table.")
+    return versions
+
+
+def check_current_schema(connection: Connection) -> None:
+    """Verify P7 history and layout without taking migration locks or running DDL."""
+    original = _select_schema(connection)
+    if not inspect(connection).has_table("schema_migrations") or len(_versions(connection)) != len(MIGRATIONS):
+        raise MigrationError("Database schema is not current.")
+    _check_layout(connection, current=True)
+    connection.execute(text("SELECT set_config('search_path', :path, true)"), {"path": original})
+
+
 def initialize(connection: Connection) -> None:
     """Apply pending steps atomically within the caller's transaction."""
     with connection.begin_nested():
-        # Raw SQL must target the same schema as SQLAlchemy's translated DDL.
-        mapping = connection.get_execution_options().get("schema_translate_map") or {}
-        schema = mapping.get(None) or connection.scalar(text("SELECT current_schema()"))
-        if not schema:
-            raise MigrationError("No target schema selected.")
-        original = connection.scalar(text("SHOW search_path"))
-        connection.execute(text("SELECT set_config('search_path', quote_ident(:schema), true)"), {"schema": schema})
-        if connection.scalar(text("SELECT current_schema()")) != schema:
-            raise MigrationError("Target schema is unavailable.")
+        original = _select_schema(connection)
         locked = connection.scalar(text("""
             SELECT pg_try_advisory_xact_lock(hashtext('lead_automation.init_db'), hashtext(current_schema()))
         """))
@@ -138,18 +173,7 @@ def initialize(connection: Connection) -> None:
                 applied_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
             )
         """))
-        versions = connection.scalars(text("SELECT version FROM schema_migrations ORDER BY version")).all()
-        if len(versions) > len(MIGRATIONS) or versions != list(range(1, len(versions) + 1)):
-            raise MigrationError("Unsupported schema version or incomplete migration history.")
-        history = inspect(connection)
-        columns = history.get_columns("schema_migrations")
-        if (
-            {c["name"]: c["type"].compile(dialect=connection.dialect) for c in columns}
-            != {"version": "INTEGER", "applied_at": "TIMESTAMP WITH TIME ZONE"}
-            or any(c["nullable"] for c in columns)
-            or history.get_pk_constraint("schema_migrations")["constrained_columns"] != ["version"]
-        ):
-            raise MigrationError("Unsupported migration history table.")
+        versions = _versions(connection)
         if len(versions) == len(MIGRATIONS):
             _check_layout(connection, current=True)
         for version, migrate in enumerate(MIGRATIONS, start=1):

@@ -53,6 +53,7 @@ Choose one line to run an individual module. Replace `-q` with `-vv -x` to show 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -q tests/test_api.py
 .\.venv\Scripts\python.exe -m pytest -q tests/test_admin.py
+.\.venv\Scripts\python.exe -m pytest -q tests/test_monitoring.py
 .\.venv\Scripts\python.exe -m pytest -q tests/test_delivery.py
 .\.venv\Scripts\python.exe -m pytest -q tests/test_schema.py
 .\.venv\Scripts\python.exe -m pytest -q tests/test_config.py
@@ -65,11 +66,12 @@ Choose one line to run an individual module. Replace `-q` with `-vv -x` to show 
 
 ## Current coverage
 
-The **568 collected cases** include parameterized examples. These counts describe tested behaviors and do not measure line coverage.
+The **584 collected cases** include parameterized examples. These counts describe tested behaviors and do not measure line coverage.
 
 | Module | Cases | Behaviors |
 | --- | ---: | --- |
 | [Administration](../tests/test_admin.py) | 104 | Separate keys, request safeguards, inspection, password masking, credential rotation, pagination, resolution, retry eligibility, safety checks, CRM and Slack recovery, history, rollback and competing operators |
+| [Monitoring](../tests/test_monitoring.py) | 16 | Admin access, empty and mixed queues, retries, leases, notification counts, schema incompatibility, sanitized failures and structured event logs |
 | [Schema](../tests/test_schema.py) | 19 | Fresh, pre-lease, P3, P5 and P6 layouts, history and record preservation, unsupported versions, rollback, concurrent migration exclusion, schema isolation and action constraints |
 | [Delivery](../tests/test_delivery.py) | 44 | CRM reconciliation, Slack outcomes, checkpoint failures, lease recovery, operator races, independent alerts and legacy suppression |
 | [API](../tests/test_api.py) | 62 | Public health checks, key enforcement, streamed byte limits, media types, identifier bounds, legacy response compatibility, sanitized errors, persistence, duplicate races and rollback |

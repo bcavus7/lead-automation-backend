@@ -8,11 +8,9 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from .config import get_settings
 from .database import SessionLocal
+from .events import configure_events, log_event
 from .models import Inquiry, InquiryStatus
 from .pipeline import LEASE_DURATION, process_inquiry
-
-
-logger = logging.getLogger(__name__)
 
 
 def claim_next_inquiry() -> tuple[Inquiry, bool] | None:
@@ -55,20 +53,22 @@ def claim_next_inquiry() -> tuple[Inquiry, bool] | None:
         inquiry.next_retry_at = None
         session.flush()
         session.expunge(inquiry)
-        return inquiry, abandoned
+    log_event("lease_recovered" if abandoned else "inquiry_claimed", inquiry.id,
+              status=inquiry.status, level=logging.WARNING if abandoned else logging.INFO)
+    return inquiry, abandoned
 
 
 def main() -> None:
     get_settings().validate_worker()
-    logging.basicConfig(level=logging.INFO)
+    configure_events()
     stop = Event()
     signal.signal(signal.SIGINT, lambda signum, frame: stop.set())
-    logger.info("Inquiry worker started")
+    log_event("worker_started")
     while not stop.is_set():
         try:
             claim = claim_next_inquiry()
         except SQLAlchemyError:
-            logger.error("Could not claim an inquiry from PostgreSQL")
+            log_event("claim_failed", level=logging.ERROR, database_error=True)
             stop.wait(5)
             continue
 
@@ -79,7 +79,7 @@ def main() -> None:
         inquiry, abandoned = claim
         process_inquiry(inquiry, abandoned=abandoned)
 
-    logger.info("Inquiry worker stopped")
+    log_event("worker_stopped")
 
 
 if __name__ == "__main__":

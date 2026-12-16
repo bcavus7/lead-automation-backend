@@ -121,6 +121,38 @@ For example, omitting `raw_payload` returns `422` with this fixed body. Validati
 The webhook transaction rolls back on database errors. After restoring connectivity, resubmit with the same `source` and `external_id` to avoid inserting a second inquiry.
 
 
+## GET /admin/monitoring
+
+Send exactly one `X-Admin-API-Key` header. This admin-only endpoint uses `Cache-Control: no-store`. It reads PostgreSQL without changing the schema, claiming work or contacting providers. The two public health endpoints remain independent.
+
+Example for an empty queue
+
+```json
+{
+  "schema_compatible": true,
+  "expected_schema_version": 1,
+  "metrics": {
+    "status_counts": {"pending": 0, "processing": 0, "completed": 0, "failed": 0, "needs_review": 0, "resolved": 0},
+    "pending_backlog": 0,
+    "ready_pending": 0,
+    "oldest_pending_age_seconds": null,
+    "scheduled_retries": 0,
+    "scheduled_review_retries": 0,
+    "due_retries": 0,
+    "expired_processing_leases": 0,
+    "expired_review_leases": 0,
+    "failed_notifications": 0,
+    "uncertain_notifications": 0
+  }
+}
+```
+
+- `200` means the tracked migration history and current P7 layout checks passed. The expected version comes from the running code.
+- `401` means missing, incorrect or duplicate credentials.
+- `503` with `schema_compatible: false` and `metrics: null` means a missing, incompatible or incomplete schema. Authentication configuration and database failures use the existing sanitized admin error responses.
+
+The snapshot contains aggregate counts only. It gives no worker heartbeat or provider health signal. See [metric definitions and alert thresholds](operations.md#monitoring-and-alerts).
+
 ## Administrative review
 
 [Configure an independent admin key](../README.md#enable-operator-access). Send exactly one `X-Admin-API-Key` header on each request. The server compares it in constant time before body parsing or database work. OpenAPI calls this scheme `AdminAPIKey`. The webhook uses a different header and key. Never put credentials in URLs or request bodies.

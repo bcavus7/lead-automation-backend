@@ -9,6 +9,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from .ai_safety import prepare_input, validate_analysis
 from .crm import CRMError, upsert_contact
 from .database import SessionLocal
+from .events import log_event
 from .failures import (
     ALERT_FAILED, ANALYSIS_ERRORS, CRM, DECISIONS, EXHAUSTED, LEASE, SLACK, UNCERTAIN, safe_error,
 )
@@ -18,7 +19,6 @@ from .schemas import InquiryAnalysis
 from .slack import SlackError, send_notification
 
 
-logger = logging.getLogger(__name__)
 LEASE_DURATION = timedelta(minutes=5)
 HEARTBEAT_SECONDS = 60
 RETRY_DELAYS = (30, 60, 120)
@@ -59,7 +59,7 @@ def _heartbeat(inquiry: Inquiry, stop: Event) -> None:
         except LostClaim:
             return
         except SQLAlchemyError:
-            logger.warning("Lease renewal failed for inquiry %s", inquiry.id)
+            log_event("lease_renewal_failed", inquiry.id, level=logging.WARNING, database_error=True)
 
 
 def _finish(inquiry: Inquiry, status: InquiryStatus, reason: str | None = None, **fields) -> None:
@@ -73,7 +73,15 @@ def _finish(inquiry: Inquiry, status: InquiryStatus, reason: str | None = None, 
         last_error=reason,
         **fields,
     )
-    logger.info("Inquiry %s moved to %s", inquiry.id, status)
+    count = fields.get("review_retry_count", fields.get("retry_count"))
+    if count is not None:
+        review = fields.get("review_delivery") == "scheduled"
+        log_event("review_retry_scheduled" if review else "retry_scheduled", inquiry.id,
+                  level=logging.WARNING, status=status, reason=reason, retry_count=count,
+                  delay_seconds=RETRY_DELAYS[count - 1])
+    else:
+        log_event("processing_finished", inquiry.id, status=status, reason=reason,
+                  level=logging.WARNING if reason else logging.INFO)
 
 
 def _saved_analysis(inquiry: Inquiry) -> InquiryAnalysis | None:
@@ -139,11 +147,13 @@ def _review(inquiry: Inquiry, analysis: InquiryAnalysis | None, reason: str) -> 
     try:
         _send(inquiry, analysis, reason, review=True)
     except SlackError as error:
-        logger.warning("Review notification unsuccessful for inquiry %s", inquiry.id)
+        log_event("review_delivery_uncertain" if error.uncertain else "review_delivery_failed",
+                  inquiry.id, level=logging.WARNING)
         _review_failure(inquiry, reason, error)
         return
     _finish(inquiry, InquiryStatus.NEEDS_REVIEW, reason, review_delivery="sent",
             slack_notified_at=func.clock_timestamp())
+    log_event("review_checkpoint_saved", inquiry.id)
 
 
 def _resume_review(inquiry: Inquiry, abandoned: bool) -> None:
@@ -166,7 +176,6 @@ def _handle_failure(
         fields = {"urgency_delivery": "scheduled"} if reason == SLACK else {}
         _finish(inquiry, InquiryStatus.PENDING, reason, retry_count=inquiry.retry_count + 1,
                 next_retry_at=func.clock_timestamp() + timedelta(seconds=delay), **fields)
-        logger.warning("Inquiry %s scheduled for retry in %s seconds", inquiry.id, delay)
         return
 
     if reason == SLACK:
@@ -193,6 +202,7 @@ def _run(inquiry: Inquiry, abandoned: bool) -> None:
             _renew(inquiry)
             analysis = analyze_inquiry(inquiry.raw_payload)
             _save_progress(inquiry, **analysis.model_dump())
+            log_event("analysis_saved", inquiry.id)
         else:
             # Legacy checkpoints passed schema validation before the safety checks existed.
             fields, _ = prepare_input(inquiry.raw_payload)
@@ -210,12 +220,15 @@ def _run(inquiry: Inquiry, abandoned: bool) -> None:
                 crm_id = upsert_contact(contact, check_ownership=lambda: _renew(inquiry))
                 try:
                     _save_progress(inquiry, crm_id=crm_id)
+                    log_event("crm_checkpoint_saved", inquiry.id)
                 except SQLAlchemyError:
+                    log_event("crm_checkpoint_failed", inquiry.id, level=logging.ERROR, database_error=True)
                     # The next claim reads the checkpoint or reconciles by email.
                     raise CRMError("Contact checkpoint unavailable.", retryable=True) from None
             if analysis.urgency == "high" and inquiry.urgency_delivery != "sent" and not _legacy_alert(inquiry):
                 _send(inquiry, analysis, "High urgency", review=False)
                 _save_progress(inquiry, urgency_delivery="sent", slack_notified_at=func.clock_timestamp())
+                log_event("urgency_checkpoint_saved", inquiry.id)
 
         _finish(inquiry, InquiryStatus.COMPLETED)
     except InquiryAnalysisError as error:
@@ -237,17 +250,17 @@ def process_inquiry(inquiry: Inquiry, *, abandoned: bool = False) -> None:
     try:
         _run(inquiry, abandoned)
     except LostClaim:
-        logger.warning("Lost ownership of inquiry %s", inquiry.id)
+        log_event("claim_lost", inquiry.id, level=logging.WARNING)
     except SQLAlchemyError:
         # A commit may have succeeded. Let lease recovery inspect durable markers.
-        logger.error("Database checkpoint unavailable for inquiry %s", inquiry.id)
+        log_event("checkpoint_failed", inquiry.id, level=logging.ERROR, database_error=True)
     except Exception:
         # Exception text can include credentials, SQL parameters, or customer data.
-        logger.error("Internal processing failure for inquiry %s", inquiry.id)
+        log_event("processing_failed", inquiry.id, level=logging.ERROR)
         try:
             _finish(inquiry, InquiryStatus.FAILED, "Internal processing failure.")
         except (SQLAlchemyError, LostClaim):
-            logger.error("Could not record failure for inquiry %s", inquiry.id)
+            log_event("failure_record_failed", inquiry.id, level=logging.ERROR)
     finally:
         stop.set()
         heartbeat.join()
