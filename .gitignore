@@ -2,4 +2,29 @@
 __pycache__/
 .pytest_cache/
 *.py[cod]
+
+# Environment variables
 .env
+.env.*
+!.env.example
+
+# Database files and backups
+backups/
+*.sql
+*.dump
+*.backup
+*.bak
+*.db
+*.sqlite
+*.sqlite3
+
+# Credentials and private keys
+credentials*.json
+secrets/
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Local logs
+*.log
