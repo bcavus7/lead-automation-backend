@@ -24,6 +24,10 @@ jobs:
     services:
       postgres:
         image: postgres:18
+        # Services pull before steps run. The job gate already restricts manual runs to enabled drills.
+        credentials:
+          username: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && secrets.DOCKERHUB_USERNAME || '' }}
+          password: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && secrets.DOCKERHUB_TOKEN || '' }}
         env:
           POSTGRES_USER: pytest
           POSTGRES_PASSWORD: disposable_ci_only
@@ -61,7 +65,31 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Build Docker image
+      - name: Build Docker image with Docker Hub authentication
+        id: authenticated_build
+        if: >-
+          github.ref == 'refs/heads/main' &&
+          (github.event_name == 'push' ||
+           (github.event_name == 'workflow_dispatch' && inputs.rollback_drill == true && vars.STAGING_DEPLOY_ENABLED == 'true'))
+        shell: bash
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          : "${DOCKERHUB_USERNAME:?Missing DOCKERHUB_USERNAME}" "${DOCKERHUB_TOKEN:?Missing DOCKERHUB_TOKEN}"
+          export DOCKER_CONFIG
+          DOCKER_CONFIG=$(mktemp -d "$RUNNER_TEMP/dockerhub.XXXXXXXX")
+          cleanup() {
+            docker logout >/dev/null 2>&1 || true
+            rm -rf -- "$DOCKER_CONFIG"
+          }
+          trap cleanup EXIT
+          printf '%s\n' "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USERNAME" --password-stdin
+          unset DOCKERHUB_USERNAME DOCKERHUB_TOKEN
+          docker build --tag "lead-automation:${GITHUB_SHA}" .
+      - name: Build Docker image anonymously
+        if: steps.authenticated_build.outcome == 'skipped'
         run: docker build --tag "lead-automation:${GITHUB_SHA}" .
       - name: Verify tagged image
         run: docker image inspect --format '{{.Id}}' "lead-automation:${GITHUB_SHA}"
