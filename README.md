@@ -84,7 +84,7 @@ Repeat the readiness check until it reports `accepting connections`. [Compose](d
 .\.venv\Scripts\python.exe -m app.init_db
 ```
 
-Run this explicitly for fresh installations and upgrades. Back up the intended database and stop all APIs and workers first. The repeatable initializer adds missing reliability columns and indexes, enables `resolved` and creates `inquiry_actions`. Upgrade both processes together. See [upgrade details](docs/operations.md#schema-upgrades).
+Run this explicitly for fresh installations and upgrades. Back up the intended database and stop all APIs and workers first. The repeatable initializer adds missing reliability columns and indexes, enables `resolved` and creates `inquiry_actions` and the P6 delivery columns. Upgrade both processes together before restarting. Older Slack timestamps remain unclassified. Read [notification recovery](docs/operations.md#slack-and-review) before retrying. See [upgrade details](docs/operations.md#schema-upgrades).
 
 ### 4. Run the API and worker
 
@@ -149,9 +149,10 @@ app/
   schemas.py                    Request, response and analysis validation
   ai_safety.py                  Model input selection, contact evidence and draft checks
   worker.py, pipeline.py        Claiming, processing and recovery
+  failures.py                   Controlled worker and operator failure reasons
   llm.py, crm.py, slack.py      External service clients
   integrations.py               Shared integration errors and logging safeguards
-tests/                          Pytest fixtures and nine test modules
+tests/                          Pytest fixtures and ten test modules
 docs/                           Developer and operator guides
 docker-compose.yml              Local PostgreSQL service
 .env.example                    Sample application settings

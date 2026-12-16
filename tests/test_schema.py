@@ -9,14 +9,14 @@ from app.init_db import initialize
 from app.models import InquiryAction
 
 
-@pytest.mark.parametrize("upgrade", [False, True], ids=["fresh", "p3"])
-def test_repeatable_setup(test_engine, upgrade):
+@pytest.mark.parametrize("baseline", ["fresh", "p3", "p5"])
+def test_repeatable_setup(test_engine, baseline):
     schema = "pytest_" + uuid4().hex
     with test_engine.begin() as conn:
         conn.execute(CreateSchema(schema))
         conn.execute(text(f"SET LOCAL search_path TO {schema}"))
         assert conn.scalar(text("SELECT current_schema()")) == schema
-        if upgrade:
+        if baseline == "p3":
             conn.execute(text("""
                 CREATE TABLE inquiries (
                     id SERIAL PRIMARY KEY, external_id TEXT NOT NULL, source TEXT NOT NULL,
@@ -34,15 +34,33 @@ def test_repeatable_setup(test_engine, upgrade):
             conn.execute(text("CREATE UNIQUE INDEX ix_inquiries_processing_token ON inquiries (processing_token)"))
         else:
             initialize(conn)
+            if baseline == "p5":
+                # Reproduce the P5 tables before seeding this disposable schema.
+                conn.execute(text("""
+                    ALTER TABLE inquiries DROP COLUMN urgency_delivery, DROP COLUMN review_delivery,
+                        DROP COLUMN review_retry_count, DROP COLUMN review_next_retry_at
+                """))
         for status in ("pending", "processing", "completed", "failed", "needs_review"):
             conn.execute(text("""
                 INSERT INTO inquiries (external_id, source, status, raw_payload, crm_id, retry_count)
                 VALUES (:external, 'test', :status, '{"message": "original"}', '123', 2)
             """), {"status": status, "external": status})
+        conn.execute(text("UPDATE inquiries SET slack_notified_at=now() WHERE id=3"))
+        if baseline == "p5":
+            conn.execute(text("UPDATE inquiries SET status='resolved' WHERE id=5"))
+            conn.execute(text("""
+                INSERT INTO inquiry_actions (inquiry_id, action, previous_status, new_status, reason)
+                VALUES (5, 'resolve', 'needs_review', 'resolved', 'Earlier action')
+            """))
         rows = text("SELECT * FROM inquiries ORDER BY id")
-        before = conn.execute(rows).all()
+        before = conn.execute(rows).mappings().all()
         initialize(conn)
-        assert conn.execute(rows).all() == before
+        after = conn.execute(rows).mappings().all()
+        assert len(after) == len(before)
+        for old, current in zip(before, after):
+            assert {key: current[key] for key in old} == dict(old)
+            assert current["review_retry_count"] == 0
+            assert current["review_delivery"] is current["urgency_delivery"] is current["review_next_retry_at"] is None
         conn.execute(text("UPDATE inquiries SET status='resolved' WHERE id=4"))
         insert = text("""
             INSERT INTO inquiry_actions (inquiry_id, action, previous_status, new_status, reason)
@@ -51,7 +69,9 @@ def test_repeatable_setup(test_engine, upgrade):
         conn.execute(insert, {"id": 4})
         initialize(conn)
         assert conn.scalar(text("SELECT status FROM inquiries WHERE id=4")) == "resolved"
-        assert conn.scalar(text("SELECT count(*) FROM inquiry_actions")) == 1
+        assert conn.scalar(text("SELECT count(*) FROM inquiry_actions")) == (2 if baseline == "p5" else 1)
+        if baseline == "p5":
+            assert conn.scalar(text("SELECT reason FROM inquiry_actions WHERE inquiry_id=5")) == "Earlier action"
         assert conn.scalar(text("SELECT to_regclass('ix_inquiry_actions_inquiry_id_id')")) is not None
         assert conn.scalar(text("SELECT to_regclass('ix_inquiries_status_created_id')")) is not None
         with pytest.raises(IntegrityError), conn.begin_nested():

@@ -99,7 +99,7 @@ with httpx.Client(base_url="http://127.0.0.1:8000", headers=headers, trust_env=F
 
 **200 OK** returns the existing record in the same shape. In the example the ID stays the same and the message remains `Could I book a demo?`. The database enforces uniqueness on `(source, external_id)`. Even with concurrent submissions, only one insert wins. The other requests read the stored row after the conflict. A duplicate never overwrites the original or restarts processing. Results may have changed since the first response if a worker ran. Different sources can reuse an external ID.
 
-Both responses omit `processing_token`, `lease_expires_at` and `slack_notified_at`. There is no dedicated inquiry lookup, update or replay endpoint.
+Webhook responses omit internal lease and Slack delivery fields. Use the protected review API for inspection and eligible manual retries.
 
 ### Errors
 
@@ -130,12 +130,14 @@ All five operations return JSON and `Cache-Control: no-store`. Use positive inte
 | Method and path | Result |
 | --- | --- |
 | `GET /admin/inquiries` | Oldest first by creation time, then ID. Each summary has `id`, `status`, `last_error`, `retry_count`, `created_at` and `updated_at`. Defaults to both `needs_review` and `failed`. Supply one `status` to select any single state, including `resolved`. |
-| `GET /admin/inquiries/{id}` | Stored inquiry in the webhook response shape plus `slack_notified_at` and `lease_expires_at`. Includes the original payload, analysis and CRM ID. Omits the processing token and masks recognizable credentials in the response copy. |
+| `GET /admin/inquiries/{id}` | Stored inquiry in the webhook response shape plus `lease_expires_at`, `slack_notified_at`, `urgency_delivery`, `review_delivery`, `review_retry_count` and `review_next_retry_at`. Includes the original payload, analysis and CRM ID. Omits the processing token and masks recognizable credentials in the response copy. |
 | `GET /admin/inquiries/{id}/actions` | Administrative action records for this inquiry, highest action ID first. An existing inquiry can have an empty history. |
 | `POST /admin/inquiries/{id}/resolve` | Records manual resolution and returns the action. |
 | `POST /admin/inquiries/{id}/retry` | Makes an eligible inquiry pending and returns the action. The worker handles subsequent processing. |
 
 Credential checks include the configured database URL and its decoded password, when present. The API rejects a new reason containing a recognized credential. Each history request checks stored reasons against current credentials, so a previously accepted reason can appear as `[redacted]` after rotation. Masking only changes the response copy. The stored reason, sanitized previous error and original inquiry remain unchanged.
+
+[Delivery states](operations.md#slack-and-review) distinguish urgency from review. An alert-only claim stays in `needs_review`. During that claim both mutations return `409`. Acting on an unclaimed scheduled review cancels that schedule. An uncertain urgency delivery blocks manual retry. Resolving a case never sends a notification.
 
 Both lists return `{"items":[],"limit":25,"offset":0,"has_more":false}` for an empty first page. Use `limit` from 1 to 100 and a nonnegative `offset` up to 2147483647. Increase offset by limit while `has_more` is true. Concurrent changes can shift pages.
 

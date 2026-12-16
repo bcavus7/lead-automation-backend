@@ -14,9 +14,9 @@ Intake accepts arbitrary JSON objects. The AI selector only follows [recognized 
 
 ## Delivery and recovery
 
-A lease and token protect database writes. They cannot cancel an in-flight request. A timeout, crash or lost lease after an external service acts but before a checkpoint commits can cause a repeated analysis charge, contact update or Slack message. HubSpot email lookup and conflict handling reduce duplicate creation. There is no exactly-once delivery guarantee.
+A lease and token protect database writes. They cannot cancel an in-flight request. A timeout, crash or lost lease after an external service acts but before a checkpoint commits can cause a repeated analysis charge or contact update. HubSpot email lookup and conflict handling reduce duplicate creation. There is no exactly-once delivery guarantee.
 
-The retry budget is shared and bounded. There is no automatic replay for terminal rows. Before any manual recovery, reconcile external effects against saved results and check whether another worker owns the inquiry.
+Ordinary retries share a bounded budget. A terminal review alert has its own bounded recovery schedule. Slack cannot confirm whether an interrupted request reached the channel. Conservatively suppressing an uncertain send can miss an alert, including a crash between marking `sending` and making the request. An old untyped timestamp may suppress a different alert. A manual resend, inaccurate rejection or external replay can still duplicate delivery. Reconcile provider records before intervening.
 
 ## Drafts and contact accuracy
 
@@ -41,7 +41,7 @@ Retry authorization depends on exact worker messages. New or legacy wording may 
 - Production mode requires explicit `APP_ENV=production` injection. The deployment platform must handle secret storage, delivery and rotation. Restart processes after changes, especially when switching database URLs.
 - [Configuration validation](../README.md#production-configuration) checks syntax and required values offline. Credentials can still be expired or lack permissions. Development defers integration checks until use. Health checks cannot confirm provider access, worker progress or schema compatibility. [Testing](testing.md) disables local file loading and requires a separate test database URL.
 - The Compose database settings are defined in YAML independently of the application URL. Editing `.env` does not change credentials in an initialized PostgreSQL volume.
-- The [explicit schema upgrade](operations.md#schema-upgrades) handles missing tables, reliability columns and the P3 status constraint. It has no migration history, downgrade path or general repair for incorrect column types and constraints.
+- The [explicit schema upgrade](operations.md#schema-upgrades) handles missing tables, reliability columns the P3 status constraint and P6 delivery fields. It has no migration history, downgrade path or general repair for incorrect column types and constraints.
 
 ## Decisions before deployment
 

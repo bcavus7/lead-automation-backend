@@ -69,10 +69,16 @@ def upsert_contact(
                 if created.status_code != 409:
                     return _contact_id(created)
                 lookup = client.get(lookup_path, params=lookup_params)
+                if lookup.status_code == 404:
+                    # The conflicting write may not be visible to lookup yet.
+                    raise CRMError("HubSpot conflict awaiting reconciliation.", retryable=True)
 
             contact_id = _contact_id(lookup)
             update_path = f"{_CONTACTS_PATH}/{quote(contact_id, safe='')}"
-            return _contact_id(client.patch(update_path, json=body))
+            updated = _contact_id(client.patch(update_path, json=body))
+            if updated != contact_id:
+                raise CRMError("HubSpot returned a different contact ID.")
+            return updated
     except httpx.HTTPStatusError as error:
         status_code = error.response.status_code
         if status_code in (401, 403):

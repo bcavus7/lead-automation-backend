@@ -1,11 +1,15 @@
 import httpx
 
 from .config import ConfigError, get_settings
-from .integrations import NETWORK_ERRORS, IntegrationError, retryable_status
+from .integrations import IntegrationError, retryable_status
 
 
 class SlackError(IntegrationError):
-    """The Slack notification could not be sent."""
+    """Transient transport errors may still have delivered the message."""
+
+    def __init__(self, message: str, *, retryable: bool = False, uncertain: bool = False):
+        super().__init__(message, retryable=retryable)
+        self.uncertain = uncertain
 
 
 def send_notification(message: str) -> None:
@@ -28,19 +32,18 @@ def send_notification(message: str) -> None:
                     "unfurl_media": False,
                 },
             )
-    except httpx.TimeoutException:
-        raise SlackError("Slack notification request timed out.", retryable=True) from None
+    except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+        raise SlackError("Slack connection failed.", retryable=True) from None
     except (httpx.InvalidURL, httpx.UnsupportedProtocol):
         raise SlackError("The Slack webhook URL is invalid.") from None
-    except NETWORK_ERRORS:
-        raise SlackError("Slack connection failed.", retryable=True) from None
     except httpx.RequestError:
-        raise SlackError("Slack notification request failed.") from None
+        raise SlackError("Slack delivery uncertain.", retryable=True, uncertain=True) from None
 
     if not response.is_success:
         raise SlackError(
             f"Slack notification request failed (HTTP {response.status_code}).",
             retryable=retryable_status(response.status_code),
+            uncertain=response.status_code == 408 or response.status_code >= 500,
         )
     if response.text.strip() != "ok":
-        raise SlackError("Slack returned an unexpected notification response.")
+        raise SlackError("Slack returned an unexpected notification response.", uncertain=True)

@@ -26,10 +26,17 @@ def claim_next_inquiry() -> tuple[Inquiry, bool] | None:
         Inquiry.status == InquiryStatus.PROCESSING,
         or_(Inquiry.lease_expires_at.is_(None), Inquiry.lease_expires_at <= func.now()),
     )
+    # Keep these rows visible to reviewers while the worker owns only the alert.
+    review = and_(
+        Inquiry.status == InquiryStatus.NEEDS_REVIEW,
+        Inquiry.review_delivery.in_(("scheduled", "sending")),
+        Inquiry.review_next_retry_at <= func.now(),
+        or_(Inquiry.lease_expires_at.is_(None), Inquiry.lease_expires_at <= func.now()),
+    )
     with SessionLocal.begin() as session:
         row = session.execute(
             select(Inquiry, func.clock_timestamp())
-            .where(or_(due, expired))
+            .where(or_(due, expired, review))
             .order_by(Inquiry.created_at, Inquiry.id)
             .limit(1)
             .with_for_update(skip_locked=True)
@@ -38,8 +45,11 @@ def claim_next_inquiry() -> tuple[Inquiry, bool] | None:
             return None
 
         inquiry, now = row
-        abandoned = inquiry.status == InquiryStatus.PROCESSING
-        inquiry.status = InquiryStatus.PROCESSING
+        abandoned = inquiry.status == InquiryStatus.PROCESSING or (
+            inquiry.status == InquiryStatus.NEEDS_REVIEW and inquiry.processing_token is not None
+        )
+        if inquiry.status != InquiryStatus.NEEDS_REVIEW:
+            inquiry.status = InquiryStatus.PROCESSING
         inquiry.processing_token = uuid4()
         inquiry.lease_expires_at = now + LEASE_DURATION
         inquiry.next_retry_at = None

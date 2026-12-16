@@ -28,6 +28,8 @@ docker compose exec -T db psql -U lead_automation -d lead_automation -c "\d inqu
 
 For a P3 upgrade, allow time for a table lock, index creation and status constraint validation. Verify that `ck_inquiries_status` includes `resolved`, that `ix_inquiries_status_created_id` exists and that `inquiry_actions` has its inquiry foreign key and `ix_inquiry_actions_inquiry_id_id` index. Existing rows keep their statuses. Restart only matching API and worker versions after the transaction succeeds. Older code cannot reliably decode `resolved`. Avoid mixed versions and plan a backup-based rollback before upgrading.
 
+For P5 or earlier deployments, run the same initializer before starting either P6 process. Verify `urgency_delivery` and `review_delivery` (nullable text), `review_retry_count` (integer default 0) and `review_next_retry_at` (nullable timezone-aware timestamp). The upgrade leaves earlier Slack timestamps and action history intact. It never queues old failed alerts automatically.
+
 ## Inspect the queue
 
 These read-only commands target the local Compose development database. They omit payloads, contact details, drafts and claim tokens.
@@ -35,7 +37,7 @@ These read-only commands target the local Compose development database. They omi
 ```powershell
 docker compose ps db
 docker compose exec -T db psql -U lead_automation -d lead_automation -c "SELECT status, count(*) FROM inquiries GROUP BY status ORDER BY status;"
-docker compose exec -T db psql -U lead_automation -d lead_automation -c "SELECT id, status, retry_count, next_retry_at, lease_expires_at, slack_notified_at, last_error, updated_at FROM inquiries ORDER BY updated_at DESC, id DESC LIMIT 20;"
+docker compose exec -T db psql -U lead_automation -d lead_automation -c "SELECT id, status, retry_count, next_retry_at, lease_expires_at, slack_notified_at, urgency_delivery, review_delivery, review_retry_count, review_next_retry_at, last_error, updated_at FROM inquiries ORDER BY updated_at DESC, id DESC LIMIT 20;"
 ```
 
 Compare due times to PostgreSQL time using `SELECT now();`. Lease renewals also advance `updated_at`. Inspect `needs_review` and `failed` even if no Slack alert arrived.
@@ -46,18 +48,20 @@ The [worker](../app/worker.py) picks the oldest eligible row by creation time an
 
 | Failure | Result |
 | --- | --- |
-| Connection errors, timeouts, HTTP 429 or 5xx, or selected transient OpenAI errors | Return to `pending`, increment `retry_count` and set `next_retry_at`. Retry 1 waits 30 seconds, retry 2 waits 60 seconds and retry 3 waits 120 seconds. |
+| OpenAI or HubSpot connection failures, timeouts, HTTP 429 or 5xx, selected transient OpenAI errors, or safely retryable Slack failures | Return to `pending`, increment `retry_count` and set `next_retry_at`. Retry 1 waits 30 seconds, retry 2 waits 60 seconds and retry 3 waits 120 seconds. |
 | Another temporary failure after three retries | `needs_review` with a retry-limit reason. |
 | Missing credentials, denied access, other non-retryable requests, refusal or invalid analysis | `needs_review` immediately. |
 | Unexpected internal exception | Attempt to save `failed` with a generic reason. A database outage can prevent this write. |
 
-The delays are minimums. Polling and queue depth can add time. A five-minute lease protects active work. A heartbeat renews it every 60 seconds and ownership is checked again before external requests. If renewals stop, another worker can claim the row after expiry. Recovery treats the abandoned attempt as a temporary failure and schedules a retry or sends it to review. It does not immediately rerun the integrations. Leave active claims alone.
+The delays are minimums. Polling and queue depth can add time. A five-minute lease protects active work. A heartbeat renews it every 60 seconds and ownership is checked again before external requests. If renewals stop, another worker can claim the row after expiry. Except for in-flight Slack sends, recovery treats the abandoned attempt as a temporary failure and schedules a retry or sends it to review. It does not immediately rerun the integrations. Leave active claims alone.
 
 On retry, saved [checkpoints](architecture.md#concurrency-and-resumption) determine which stages can be skipped. Repeated submissions do not reset retry counts.
 
+A HubSpot write can succeed before its checkpoint commits. The worker stops downstream delivery on a checkpoint error, then reads the persisted CRM ID on the next attempt. If missing, it looks up the email before creating anything. A creation conflict triggers another lookup. If the contact is still invisible, the worker backs off. Check HubSpot for prior changes and verify the email before authorizing manual recovery.
+
 ### AI review
 
-The worker records a fixed category in `last_error`, for example `Inquiry analysis failed (unsafe_draft).`. The same reason appears in the best-effort Slack review alert. Error text from the provider and customer content are excluded.
+The worker records a fixed category in `last_error`, for example `Inquiry analysis failed (unsafe_draft).`. The same reason appears in the Slack review alert. Error text from the provider and customer content are excluded.
 
 | Category | Meaning |
 | --- | --- |
@@ -76,9 +80,21 @@ For these rows, use an authorized environment to compare the original submission
 
 ### Slack and review
 
-- Low-confidence, unknown-intent and high-urgency alerts use the normal retry budget for temporary Slack failures.
-- A permanent or exhausted Slack failure ends in `needs_review` without a second Slack attempt for that failure.
-- For a terminal analysis or CRM failure, or exhausted lease recovery, the worker tries a review alert if none was saved. A Slack error during this best-effort alert adds a note to `last_error` and ends in `needs_review`. It never starts a new retry cycle.
+Read both delivery states in the protected detail response. `null` means no typed outcome. `sent` suppresses repeat sends of that type. A timestamp with two null states is legacy evidence of an unknown alert and suppresses both. `slack_notified_at` alone cannot identify the alert.
+
+| State | Meaning and operator action |
+| --- | --- |
+| `sending` | A worker committed its intent. Leave the lease alone. If it expires without a recorded result, recovery marks delivery uncertain. |
+| `scheduled` | Connection establishment failed, the connection pool timed out or Slack returned 429. Wait for the due time. |
+| `uncertain` | A read/write failure, ambiguous transport error, HTTP 408 or 5xx, unexpected success body or interrupted checkpoint may conceal delivery. Check the channel by inquiry ID and reason. No automatic resend. |
+| `failed` / `exhausted` | Permanent rejection or no retries left. Check webhook configuration, permissions and channel availability. Handle missed review notices privately. |
+| `cancelled` | Manual resolution cancelled queued review work. |
+
+Low-confidence and unknown-intent decisions retain the ordinary pending schedule for transient failures. The next claim retries only their alert. High-urgency failures use the ordinary budget and resume from checkpoints. An uncertain urgency alert enters `needs_review` with `Slack delivery uncertain.` and cannot be retried via the API.
+
+For terminal AI, CRM or exhausted lease failures, the inquiry remains in `needs_review`. A failed alert retains the original reason with ` Review notification failed.` appended. Safe failures get up to three separate retries after 30, 60 and 120 seconds. Check `review_retry_count` and `review_next_retry_at`. Expiry before dispatch consumes a retry. Success removes only the alert suffix. No alert recovery calls AI or CRM. Keep monitoring the queue even when Slack is unavailable.
+
+A claimed review alert blocks manual actions. An unclaimed queued alert can be cancelled by resolving or superseded by an eligible manual retry. Do not retry the underlying processing just to resend a review alert. Verify external effects first.
 
 ## Manual recovery
 
@@ -121,7 +137,7 @@ $body = @{ reason = 'Verified delivery configuration' } | ConvertTo-Json
 Invoke-RestMethod -Method Post -Uri "$base/$id/retry" -Headers $headers -ContentType 'application/json' -Body $body
 ```
 
-Retry stores the previous error in history, clears the current error, schedule, token and lease, resets the automatic retry budget and returns the inquiry to `pending`. Original payload and CRM and Slack checkpoints stay intact. Saved analysis must pass normal safety checks. Checkpoints reduce duplicates without guaranteeing exactly-once delivery. A saved Slack timestamp also suppresses a later notification. Review generated replies manually. After a timeout or conflict, read the inquiry and history again before deciding whether to act.
+Retry stores the previous error in history, clears the current error, schedule, token and lease, resets the automatic retry budget and returns the inquiry to `pending`. Original payload and CRM and Slack checkpoints stay intact. Saved analysis must pass normal safety checks. Checkpoints reduce duplicates without guaranteeing exactly-once delivery. Confirmed or uncertain review delivery stays suppressed across manual retries. A fresh processing cycle gets a new review budget for other outcomes. Review generated replies manually. After a timeout or conflict, read the inquiry and history again before deciding whether to act.
 
 ## Configuration and rotation
 

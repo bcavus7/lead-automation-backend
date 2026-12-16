@@ -51,6 +51,10 @@ class Inquiry(Base):
     processing_token: Mapped[UUID | None] = mapped_column(unique=True, index=True)
     lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     slack_notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    urgency_delivery: Mapped[str | None] = mapped_column(Text)
+    review_delivery: Mapped[str | None] = mapped_column(Text)
+    review_retry_count: Mapped[int] = mapped_column(server_default=text("0"))
+    review_next_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(

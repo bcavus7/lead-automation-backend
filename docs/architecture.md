@@ -9,10 +9,10 @@ PostgreSQL holds both the queue and the processing results. The API and worker a
 ## Processing flow
 
 1. The [webhook route](../app/webhook.py) checks the shared key before reading the request body, restricts the representation to UTF-8 JSON and counts incoming bytes up to 256 KiB. [FastAPI](../app/main.py) validates `InquiryCreate` and inserts a `pending` row. A conflict on `(source, external_id)` returns the stored row without scheduling new work.
-2. The [worker](../app/worker.py) locks one eligible row, assigns a fresh UUID token and a five-minute lease, sets `processing`, clears the due time and commits. It passes the detached inquiry to the pipeline.
+2. The [worker](../app/worker.py) locks one eligible row, assigns a fresh UUID token and a five-minute lease, then commits. Ordinary claims enter `processing` and clear their due time. Terminal alert retries retain `needs_review` and their due time until the attempt finishes. The pipeline receives a detached inquiry.
 3. The [pipeline](../app/pipeline.py) handles an abandoned claim through the [retry policy](operations.md#retries-and-recovery). For ordinary work it validates saved fields as `InquiryAnalysis`. Missing or structurally invalid results require fresh analysis. The worker checks the selected input and validates the result before saving it. It also checks existing analysis against the selected fields before reuse.
 4. The first matching business rule determines which external actions to take. When both apply, the worker saves the HubSpot contact ID before contacting Slack.
-5. After a successful Slack acknowledgment, the worker immediately saves `slack_notified_at`. It then writes the final status and releases the claim.
+5. Before a Slack POST the worker commits a `sending` marker for the specific alert. After an acknowledgment it commits `sent` and the latest `slack_notified_at`. For review alerts this also finalizes the review in the same transaction.
 
 ## Business rules
 
@@ -58,12 +58,14 @@ The [SQLAlchemy model](../app/models.py) uses a generated integer primary key, P
 | --- | --- |
 | `id`, `source`, `external_id`, `raw_payload` | Internal identifier, unique source/key pair and original JSON object. |
 | `intent`, `urgency`, `confidence`, `extracted_data`, `draft_reply` | Nullable analysis fields. Contact data is a JSONB object. |
-| `crm_id`, `slack_notified_at` | Checkpoints for successful external actions. |
+| `crm_id`, `slack_notified_at` | Saved contact ID and time of the latest confirmed Slack acknowledgment. |
+| `urgency_delivery`, `review_delivery` | Independent Slack outcomes. A legacy timestamp with both states null suppresses both sends conservatively. |
+| `review_retry_count`, `review_next_retry_at` | Separate retry budget and due time for alerts about terminal failures. |
 | `status`, `retry_count`, `next_retry_at`, `last_error` | Lifecycle state, retries scheduled so far, next eligible time and sanitized failure or review reason. |
 | `processing_token`, `lease_expires_at` | Unique claim identifier and expiry. Only a current owner can persist progress. |
 | `created_at`, `updated_at` | Creation and latest SQLAlchemy update, including lease renewals. |
 
-`pending` covers new, manually retried and delayed work. `processing` indicates a claim. The worker never claims `completed`, `needs_review`, `failed` or `resolved`. A successful automated completion clears the previous error and schedule and retains the retry count. The worker leaves earlier checkpoints in place on failure.
+`pending` covers new, manually retried and delayed work. `processing` indicates an ordinary claim. The worker can lease a due notification on a `needs_review` row without changing its status. It never claims `completed`, `failed` or `resolved`. A successful automated completion clears the previous error and schedule and retains the retry count. The worker leaves earlier checkpoints in place on failure.
 
 ## Human intervention
 
@@ -74,15 +76,15 @@ The `inquiry_actions` table stores the inquiry foreign key, action, old and new 
 ## Integration boundaries
 
 - [OpenAI](../app/llm.py) makes one Responses API `responses.parse` call per analysis attempt with `store=False` and a 30-second timeout. Intent is one of `sales`, `support`, `billing`, `general`, `spam` or `unknown`. Urgency is `low`, `medium` or `high`. Confidence is a number from 0 through 1. Missing name, email, phone, company and job title should be `null`. Spam requires an empty draft.
-- [HubSpot](../app/crm.py) looks up an encoded email through CRM v3 Contacts using `idProperty=email`. It patches by ID, creates on lookup `404`, and resolves a create `409` with another lookup and update. It splits a name at the first space, maps `job_title` to `jobtitle` and omits blank or null properties. The timeout is 15 seconds per request.
+- [HubSpot](../app/crm.py) looks up an encoded email through CRM v3 Contacts using `idProperty=email`. It patches by ID, creates on lookup `404`, and resolves a create `409` with another lookup and update. It splits a name at the first space, maps `job_title` to `jobtitle` and omits blank or null properties. The timeout is 15 seconds per request. A second `404` after a conflict schedules reconciliation. Each retry starts with an email lookup. A mismatched update ID goes to review.
 - [Slack](../app/slack.py) posts plain text with markdown and link previews disabled. The message contains the inquiry ID, intent, urgency, confidence and reason. Missing analysis values appear as `unknown`. A successful HTTP status and a trimmed `ok` body are both required. Timeout is 15 seconds.
 
-Each client disables automatic retries. The pipeline manages one shared retry budget per inquiry.
+Each client disables automatic retries. Ordinary processing shares one retry budget. [Terminal review alerts](operations.md#slack-and-review) have a separate budget on the same row and use the same worker.
 
 ## Concurrency and resumption
 
 Workers order eligible rows by `created_at` then `id`. PostgreSQL `FOR UPDATE SKIP LOCKED` lets other workers move past a locked candidate. Each claim, renewal and progress update uses a short transaction. External calls happen outside those transactions.
 
-The worker renews the lease every 60 seconds and checks ownership before external calls, including each HubSpot request. Each progress write requires `processing`, the matching token and an unexpired lease. A stale worker stops when that check fails.
+The worker renews the lease every 60 seconds and checks ownership before external calls, including each HubSpot request. Each progress write requires the claimed status (`processing` or `needs_review`), the matching token and an unexpired lease. A stale worker stops when that check fails.
 
-On resumption, valid saved analysis avoids another model call, a populated `crm_id` skips HubSpot, and a set `slack_notified_at` skips Slack. An external action can succeed before its checkpoint commits. See [delivery risks](limitations.md#delivery-and-recovery).
+On resumption, validated analysis avoids another model call and `crm_id` skips HubSpot. A failed local contact checkpoint can lead to another lookup and update. A durable `sending` marker surviving lease expiry becomes `uncertain` without another Slack request. A scheduled review resumes only its alert, using a controlled reason and saved classification metadata. No transaction spans a provider call. See [delivery risks](limitations.md#delivery-and-recovery).

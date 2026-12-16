@@ -11,7 +11,11 @@ def initialize(connection: Connection) -> None:
         ALTER TABLE inquiries
             ADD COLUMN IF NOT EXISTS processing_token UUID,
             ADD COLUMN IF NOT EXISTS lease_expires_at TIMESTAMPTZ,
-            ADD COLUMN IF NOT EXISTS slack_notified_at TIMESTAMPTZ
+            ADD COLUMN IF NOT EXISTS slack_notified_at TIMESTAMPTZ,
+            ADD COLUMN IF NOT EXISTS urgency_delivery TEXT,
+            ADD COLUMN IF NOT EXISTS review_delivery TEXT,
+            ADD COLUMN IF NOT EXISTS review_retry_count INTEGER NOT NULL DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS review_next_retry_at TIMESTAMPTZ
     """))
     connection.execute(text("""
         CREATE UNIQUE INDEX IF NOT EXISTS ix_inquiries_processing_token

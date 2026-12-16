@@ -53,6 +53,7 @@ Choose one line to run an individual module. Replace `-q` with `-vv -x` to show 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -q tests/test_api.py
 .\.venv\Scripts\python.exe -m pytest -q tests/test_admin.py
+.\.venv\Scripts\python.exe -m pytest -q tests/test_delivery.py
 .\.venv\Scripts\python.exe -m pytest -q tests/test_schema.py
 .\.venv\Scripts\python.exe -m pytest -q tests/test_config.py
 .\.venv\Scripts\python.exe -m pytest -q tests/test_llm.py
@@ -64,12 +65,13 @@ Choose one line to run an individual module. Replace `-q` with `-vv -x` to show 
 
 ## Current coverage
 
-The **511 collected cases** include parameterized examples. These counts describe tested behaviors and do not measure line coverage.
+The **556 collected cases** include parameterized examples. These counts describe tested behaviors and do not measure line coverage.
 
 | Module | Cases | Behaviors |
 | --- | ---: | --- |
 | [Administration](../tests/test_admin.py) | 104 | Separate keys, request safeguards, inspection, password masking, credential rotation, pagination, resolution, retry eligibility, safety checks, CRM and Slack recovery, history, rollback and competing operators |
-| [Schema](../tests/test_schema.py) | 6 | Fresh setup, repeatable P3 upgrade, record preservation, foreign key, index, status and action transition constraints |
+| [Schema](../tests/test_schema.py) | 7 | Fresh setup, repeatable P3 and P5 upgrades, record preservation, foreign key, index, status and action transition constraints |
+| [Delivery](../tests/test_delivery.py) | 44 | CRM reconciliation, Slack outcomes, checkpoint failures, lease recovery, operator races, independent alerts and legacy suppression |
 | [API](../tests/test_api.py) | 62 | Public health checks, key enforcement, streamed byte limits, media types, identifier bounds, legacy response compatibility, sanitized errors, persistence, duplicate races and rollback |
 | [Configuration](../tests/test_config.py) | 72 | Environment selection, development defaults, process precedence, role checks, database TLS options, rejected connection overrides and secret redaction |
 | [OpenAI](../tests/test_llm.py) | 175 | SDK parsing, prompt separation, normalized fields, sensitive content, byte and token limits, conflicting sender claims, neutral questions, implied benefits, short-name greetings, refusals and error classification |

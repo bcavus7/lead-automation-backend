@@ -11,9 +11,9 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationErro
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
-from .ai_safety import AnalysisFailure
 from .config import get_settings
 from .database import SessionLocal
+from .failures import REANALYZE, RETRYABLE, safe_error
 from .models import Inquiry, InquiryAction, InquiryStatus
 from .schemas import InquiryAnalysis, InquiryRead
 from .webhook import ProtectedRoute
@@ -21,39 +21,6 @@ from .webhook import ProtectedRoute
 
 logger = logging.getLogger(__name__)
 REVIEW = (InquiryStatus.NEEDS_REVIEW, InquiryStatus.FAILED)
-EXHAUSTED = " Retry limit reached."
-ALERT_FAILED = " Review notification failed."
-ANALYSIS_ERRORS = {category: f"Inquiry analysis failed ({category.value})." for category in AnalysisFailure}
-REANALYSIS_ERRORS = {
-    ANALYSIS_ERRORS[AnalysisFailure.INVALID_RESPONSE],
-    ANALYSIS_ERRORS[AnalysisFailure.UNSAFE_DRAFT],
-    ANALYSIS_ERRORS[AnalysisFailure.UNVERIFIED_CONTACT],
-}
-PROVIDER = ANALYSIS_ERRORS[AnalysisFailure.PROVIDER_FAILURE]
-CRM = "CRM sync failed."
-SLACK = "Slack notification failed."
-
-
-def with_alerts(reasons: set[str]) -> set[str]:
-    return reasons | {reason + ALERT_FAILED for reason in reasons}
-
-
-# Match entire worker messages. A permanent provider failure is ineligible.
-REANALYZE = with_alerts(REANALYSIS_ERRORS)
-# A failed Slack delivery never triggers another review alert.
-RETRYABLE = with_alerts({CRM, CRM + EXHAUSTED, PROVIDER + EXHAUSTED}) | {SLACK, SLACK + EXHAUSTED}
-LEASE = "Processing lease expired."
-KNOWN_ERRORS = (
-    {"Low confidence", "Unknown intent", "Internal processing failure."}
-    | with_alerts({*ANALYSIS_ERRORS.values(), LEASE, LEASE + EXHAUSTED})
-    | RETRYABLE
-)
-
-
-def safe_error(error: str | None) -> str | None:
-    if error is None or error in KNOWN_ERRORS:
-        return error
-    return "Unrecognized failure."
 
 
 class AdminRoute(ProtectedRoute):
@@ -115,6 +82,10 @@ class Summary(BaseModel):
 
 class Detail(InquiryRead):
     slack_notified_at: AwareDatetime | None
+    urgency_delivery: str | None
+    review_delivery: str | None
+    review_retry_count: int
+    review_next_retry_at: AwareDatetime | None
     lease_expires_at: AwareDatetime | None
 
 
@@ -233,6 +204,7 @@ def schedule_retry(inquiry: Inquiry) -> None:
     reanalyze = reason in REANALYZE
     if (
         (not reanalyze and reason not in RETRYABLE)
+        or inquiry.urgency_delivery in {"sending", "uncertain"}
         or inquiry.intent == "unknown"
         or (inquiry.confidence is not None and inquiry.confidence < 0.7)
         or (reanalyze and inquiry.crm_id is not None)
@@ -249,6 +221,9 @@ def schedule_retry(inquiry: Inquiry) -> None:
         inquiry.intent = inquiry.urgency = inquiry.confidence = None
         inquiry.extracted_data = inquiry.draft_reply = None
     inquiry.status = InquiryStatus.PENDING
+    if inquiry.review_delivery not in {"sent", "uncertain"}:
+        inquiry.review_delivery = None
+        inquiry.review_retry_count = 0
     inquiry.retry_count = 0
     inquiry.next_retry_at = None
     inquiry.processing_token = None
@@ -263,6 +238,10 @@ def apply_action(id: int, action: Action, body: Reason) -> ActionRead:
             raise HTTPException(404, "Inquiry not found")
         if inquiry.status not in REVIEW:
             raise HTTPException(409, "Inquiry is not awaiting review")
+        if inquiry.review_delivery == "sending" or (
+            inquiry.review_delivery == "scheduled" and inquiry.processing_token is not None
+        ):
+            raise HTTPException(409, "Review notification is claimed")
 
         previous_status = inquiry.status
         previous_error = safe_error(inquiry.last_error)
@@ -270,6 +249,9 @@ def apply_action(id: int, action: Action, body: Reason) -> ActionRead:
             schedule_retry(inquiry)
         else:
             inquiry.status = InquiryStatus.RESOLVED
+            if inquiry.review_delivery == "scheduled":
+                inquiry.review_delivery = "cancelled"
+        inquiry.review_next_retry_at = None
 
         entry = InquiryAction(
             inquiry_id=id, action=action, previous_status=previous_status,
