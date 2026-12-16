@@ -36,3 +36,16 @@ jobs:
           PYTHON_DOTENV_DISABLED: "1"
           TEST_DATABASE_URL: postgresql+psycopg://pytest:disposable_ci_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/lead_automation_pytest
         run: python -m pytest -q
+
+  docker-build:
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build Docker image
+        run: docker build --tag "lead-automation:${GITHUB_SHA}" .
+      - name: Verify tagged image
+        run: docker image inspect --format '{{.Id}}' "lead-automation:${GITHUB_SHA}"
