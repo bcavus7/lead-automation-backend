@@ -1,0 +1,25 @@
+{
+  "schemaVersion": "2.2",
+  "description": "Deploy one immutable lead-automation staging image on Linux.",
+  "parameters": {
+    "ImageDigest": {
+      "type": "String",
+      "description": "ECR SHA-256 digest only",
+      "allowedPattern": "^sha256:[0-9a-f]{64}$",
+      "interpolationType": "ENV_VAR"
+    }
+  },
+  "mainSteps": [
+    {
+      "action": "aws:runShellScript",
+      "name": "deployStaging",
+      "inputs": {
+        "timeoutSeconds": "1200",
+        "runCommand": [
+          "set -eu",
+          "exec /bin/bash /opt/lead-automation/deploy/staging-deploy.sh \"$SSM_ImageDigest\""
+        ]
+      }
+    }
+  ]
+}

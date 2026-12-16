@@ -41,6 +41,8 @@ jobs:
     needs: test
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    outputs:
+      image_digest: ${{ steps.publish.outputs.image_digest }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -50,6 +52,7 @@ jobs:
       - name: Verify tagged image
         run: docker image inspect --format '{{.Id}}' "lead-automation:${GITHUB_SHA}"
       - name: Publish and verify immutable ECR image
+        id: publish
         if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: bash
         env:
@@ -105,3 +108,68 @@ jobs:
             exit 1
           fi
           echo "Verified $image at $digest"
+          echo "image_digest=$digest" >> "$GITHUB_OUTPUT"
+
+  deploy-staging:
+    needs: docker-build
+    if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.STAGING_DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    concurrency:
+      group: lead-automation-staging
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - name: Deploy verified digest through SSM
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_REGION: us-east-2
+          INSTANCE_ID: ${{ vars.STAGING_INSTANCE_ID }}
+          IMAGE_DIGEST: ${{ needs.docker-build.outputs.image_digest }}
+        run: |
+          set -euo pipefail
+          : "${AWS_ACCESS_KEY_ID:?Missing AWS_ACCESS_KEY_ID}" "${AWS_SECRET_ACCESS_KEY:?Missing AWS_SECRET_ACCESS_KEY}"
+          if [[ ! "$INSTANCE_ID" =~ ^i-([0-9a-f]{8}|[0-9a-f]{17})$ || ! "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Invalid staging instance ID or published digest."
+            exit 1
+          fi
+          # A newer push may have reached main while this run waited for the deployment slot.
+          if ! main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha') ||
+             [[ ! "$main_sha" =~ ^[0-9a-f]{40}$ || ! "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Could not verify the current main branch HEAD."
+            exit 1
+          fi
+          unset GH_TOKEN
+          if [[ "$GITHUB_SHA" != "$main_sha" ]]; then
+            echo "::notice::Skipping staging deployment of stale commit $GITHUB_SHA. Current main HEAD is $main_sha."
+            exit 0
+          fi
+          command_id=$(aws ssm send-command --document-name LeadAutomation-StagingDeploy \
+            --instance-ids "$INSTANCE_ID" --parameters "ImageDigest=$IMAGE_DIGEST" \
+            --timeout-seconds 120 --query Command.CommandId --output text 2>/dev/null) || {
+            echo "::error::Could not submit staging command."
+            exit 1
+          }
+          [[ "$command_id" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || exit 1
+
+          # Invocation records may take a few seconds to appear. Never print remote output.
+          while (( SECONDS < 1350 )); do
+            if status=$(aws ssm get-command-invocation --command-id "$command_id" \
+              --instance-id "$INSTANCE_ID" --query Status --output text 2>&1); then
+              case "$status" in
+                Success) echo "Staging deployment succeeded."; exit 0 ;;
+                Pending|InProgress|Delayed) ;;
+                *) echo "::error::Staging command failed or was cancelled."; exit 1 ;;
+              esac
+            elif [[ "$status" != *"(InvocationDoesNotExist)"* ]]; then
+              echo "::error::Could not check staging command."
+              exit 1
+            fi
+            sleep 10
+          done
+          echo "::error::Staging command polling timed out."
+          exit 1

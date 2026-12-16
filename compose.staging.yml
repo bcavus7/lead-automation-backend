@@ -1,0 +1,99 @@
+# Standalone stack. Supply a full STAGING_IMAGE reference (ECR repository@sha256:...).
+# Inject fresh staging secrets and set COMPOSE_DISABLE_ENV_FILE=1 before running Compose.
+# Use distinct random API keys of at least 32 printable ASCII characters without spaces.
+# Start with docker compose -f compose.staging.yml up -d --wait
+# No host ports. Check health from inside the API container:
+# docker compose -f compose.staging.yml exec -T api python -c "from urllib.request import urlopen; print(urlopen('http://127.0.0.1:8000/health/db', timeout=3).read().decode())"
+# Stop with docker compose -f compose.staging.yml down (omit -v to retain the database).
+name: lead-automation-staging
+
+x-security: &security
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+x-runtime: &runtime
+  <<: *security
+  image: ${STAGING_IMAGE:?Set the staging image reference}
+
+x-db-env: &db-env
+  APP_ENV: production
+  # libpq reads the password separately so URL punctuation cannot change the target.
+  DATABASE_URL: postgresql+psycopg://lead_staging@db:5432/lead_automation_staging
+  PGPASSWORD: ${STAGING_DB_PASSWORD:?Set a dedicated staging database password}
+
+x-startup: &startup
+  db:
+    condition: service_healthy
+  migrate:
+    condition: service_completed_successfully
+
+services:
+  db:
+    <<: *security
+    image: postgres:18
+    user: postgres
+    environment:
+      POSTGRES_DB: lead_automation_staging
+      POSTGRES_USER: lead_staging
+      POSTGRES_PASSWORD: ${STAGING_DB_PASSWORD:?Set a dedicated staging database password}
+    volumes:
+      - staging_postgres_data:/var/lib/postgresql
+    tmpfs:
+      - /var/run/postgresql:mode=1777
+      - /tmp:mode=1777
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          PGPASSWORD="$${POSTGRES_PASSWORD}" psql -h 127.0.0.1 -U "$${POSTGRES_USER}"
+          -d "$${POSTGRES_DB}" -w -c 'SELECT 1' >/dev/null
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    restart: unless-stopped
+
+  migrate:
+    <<: *runtime
+    depends_on:
+      db:
+        condition: service_healthy
+    environment: *db-env
+    command: ["python", "-m", "app.init_db"]
+    restart: "no"
+
+  api:
+    <<: *runtime
+    depends_on: *startup
+    environment:
+      <<: *db-env
+      WEBHOOK_API_KEY: ${STAGING_WEBHOOK_API_KEY:?Set a dedicated staging webhook key}
+      ADMIN_API_KEY: ${STAGING_ADMIN_API_KEY:?Set a separate staging admin key}
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health/db', timeout=3).close()"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+    stop_grace_period: 45s
+
+  worker:
+    <<: *runtime
+    depends_on: *startup
+    environment:
+      <<: *db-env
+      OPENAI_API_KEY: synthetic-staging-only
+      HUBSPOT_ACCESS_TOKEN: synthetic-staging-only
+      SLACK_WEBHOOK_URL: https://hooks.slack.com/services/SYNTHETIC/STAGING/DISABLED
+    command: ["python", "-m", "app.worker"]
+    restart: unless-stopped
+    stop_grace_period: 5m
+
+networks:
+  default:
+    internal: true
+
+volumes:
+  staging_postgres_data:
