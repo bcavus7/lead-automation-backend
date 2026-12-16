@@ -4,6 +4,15 @@ This Python backend turns incoming inquiries into classified records, draft repl
 
 [Run the synthetic demo](docs/acceptance.md#run-the-demonstration) · [Plan a client rollout](docs/client-onboarding.md) · [Review limitations](docs/limitations.md)
 
+## Engineering highlights
+
+- **Stack:** Python, FastAPI, PostgreSQL, SQLAlchemy, Pydantic, OpenAI Responses API, HubSpot CRM, Slack Webhooks, HTTPX, Pytest, Docker and GitHub Actions.
+- **Reliability:** Durable background processing, concurrent job claiming, bounded retries, duplicate detection and delivery checkpoints.
+- **Local verification:** 631 automated tests passed in the final acceptance run, including all six [synthetic demonstration scenarios](docs/acceptance.md).
+- **Workload rehearsal:** 100 synthetic inquiries processed with no failed or stranded claims using mocked providers and isolated PostgreSQL data. See [measured local results](docs/testing.md#synthetic-workload).
+
+Production deployment and hosted CI execution have not yet been verified.
+
 ## How it works
 
 1. **Intake.** FastAPI authenticates webhook requests and saves inquiries in PostgreSQL. A repeated source and external ID returns the existing record.
