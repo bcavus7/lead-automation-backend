@@ -4,6 +4,8 @@ Lead Automation accepts inquiries through a FastAPI webhook and stores them in P
 
 For reliable intake, put the customer's request in `raw_payload.message` and sender details in `raw_payload.contact`. The worker selects recognized fields for OpenAI and leaves the stored payload unchanged. [AI safety checks](docs/architecture.md#ai-input-and-output) can send a valid webhook submission to human review before any CRM update.
 
+Operators can enable a [private review API](docs/api.md#administrative-review) to inspect failures, resolve them manually or request an eligible retry. The service records every successful action. Generated replies still require human review.
+
 **Local development only.** The webhook requires a shared API key and can return stored customer data to any key holder. Keep the API on loopback. Starting the worker can send data to external services and incur charges. For an offline walkthrough, use the [test suite](docs/testing.md).
 
 ## Prerequisites and stack
@@ -40,6 +42,7 @@ Edit the ignored `.env` locally. The [example](.env.example) matches a fresh Com
 | `APP_ENV` | Set in the process environment. Accepts `development` (default) or `production`. Other names prevent startup. |
 | `DATABASE_URL` | Required by the API, worker and schema initializer. Use `postgresql+psycopg://<user>:<encoded-password>@127.0.0.1:55432/lead_automation` for this Compose setup. |
 | `WEBHOOK_API_KEY` | Shared secret for `POST /webhooks/inquiries`. Send it in the `X-API-Key` header. |
+| `ADMIN_API_KEY` | Optional shared operator secret for `/admin/inquiries`. Send only in `X-Admin-API-Key`. |
 | `OPENAI_API_KEY` | Worker analysis when valid results are unavailable. |
 | `OPENAI_MODEL` | Defaults to `gpt-4.1-mini` when missing or blank. |
 | `HUBSPOT_ACCESS_TOKEN` | Looking up, creating and updating HubSpot contacts. Supply contact read and write access. |
@@ -56,6 +59,16 @@ For local development, run this once after creating `.env`. It writes a URL-safe
 
 Keys must contain at least 32 printable ASCII characters without spaces. Never commit a key or put it in a URL. Give it only to trusted senders through a secure channel. Restart the API after configuration changes. In development, a missing or invalid server key disables webhook intake with `503`. Health checks remain public.
 
+#### Enable operator access
+
+Leave `ADMIN_API_KEY` empty for intake only. To enable local review, generate a separate key with the same length and character rules. Run this once in the PowerShell window that will launch the API. It supplies a process override without printing it.
+
+```powershell
+$env:ADMIN_API_KEY = .\.venv\Scripts\python.exe -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+
+The API rejects identical nonempty keys at startup. A missing or invalid admin key disables administrative requests with `503` while ordinary intake remains available. Use a secret manager to share the operator key only with authorized reviewers. See [manual recovery](docs/operations.md#manual-recovery) before retrying.
+
 The development worker validates each integration when it runs. Missing credentials can send queued inquiries to `needs_review`. See [production configuration](#production-configuration) for stricter startup checks.
 
 ### 3. Start PostgreSQL and initialize the schema
@@ -71,7 +84,7 @@ Repeat the readiness check until it reports `accepting connections`. [Compose](d
 .\.venv\Scripts\python.exe -m app.init_db
 ```
 
-Run this explicitly on a fresh database and when upgrading an existing installation. For upgrades, stop the API and workers first and confirm `DATABASE_URL` points to the intended database. The command creates missing tables and adds the three reliability columns and unique token index if absent. It is repeatable. See [upgrade details](docs/operations.md#schema-upgrades).
+Run this explicitly for fresh installations and upgrades. Back up the intended database and stop all APIs and workers first. The repeatable initializer adds missing reliability columns and indexes, enables `resolved` and creates `inquiry_actions`. Upgrade both processes together. See [upgrade details](docs/operations.md#schema-upgrades).
 
 ### 4. Run the API and worker
 
@@ -102,7 +115,7 @@ Set `APP_ENV=production` in the deployment environment **before launching each p
 
 | Process | Required at production startup | Optional |
 | --- | --- | --- |
-| FastAPI | `DATABASE_URL`, `WEBHOOK_API_KEY` | No integration credentials needed |
+| FastAPI | `DATABASE_URL`, `WEBHOOK_API_KEY` | `ADMIN_API_KEY` for review access |
 | Worker | `DATABASE_URL`, `OPENAI_API_KEY`, `HUBSPOT_ACCESS_TOKEN`, `SLACK_WEBHOOK_URL` | `OPENAI_MODEL` |
 | Schema initializer | `DATABASE_URL` | No service keys needed |
 
@@ -127,17 +140,18 @@ For example, append `?sslmode=verify-full&sslrootcert=/etc/tls/root.crt` to a da
 
 ```text
 app/
-  main.py                       HTTP routes
+  main.py                       Health, webhook and router registration
+  admin.py                      Review queue, inspection, recovery and history
   config.py                     Environment selection, settings and startup validation
   webhook.py                    Authentication, request limits and safe validation errors
-  database.py, models.py        Database sessions and Inquiry model
+  database.py, models.py        Database sessions, inquiries and action history
   init_db.py                    Explicit schema setup and upgrades
   schemas.py                    Request, response and analysis validation
   ai_safety.py                  Model input selection, contact evidence and draft checks
   worker.py, pipeline.py        Claiming, processing and recovery
   llm.py, crm.py, slack.py      External service clients
   integrations.py               Shared integration errors and logging safeguards
-tests/                          Pytest fixtures and seven test modules
+tests/                          Pytest fixtures and nine test modules
 docs/                           Developer and operator guides
 docker-compose.yml              Local PostgreSQL service
 .env.example                    Sample application settings

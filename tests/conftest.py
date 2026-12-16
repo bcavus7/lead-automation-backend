@@ -50,7 +50,7 @@ def pytest_configure(config):
     guard.setenv("DATABASE_URL", url.render_as_string(hide_password=False))
     for name in ("PGHOSTADDR", "PGSERVICE", "PGOPTIONS", "OPENAI_BASE_URL"):
         guard.delenv(name, raising=False)
-    for name in ("WEBHOOK_API_KEY", "OPENAI_API_KEY", "HUBSPOT_ACCESS_TOKEN", "SLACK_WEBHOOK_URL"):
+    for name in ("WEBHOOK_API_KEY", "ADMIN_API_KEY", "OPENAI_API_KEY", "HUBSPOT_ACCESS_TOKEN", "SLACK_WEBHOOK_URL"):
         guard.setenv(name, "")
 
     def blocked(*args, **kwargs):

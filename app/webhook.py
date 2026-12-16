@@ -16,13 +16,15 @@ JSON_TYPE = re.compile(
 )
 
 
-def authenticate(request: Request) -> None:
+def authenticate(request: Request, *, admin: bool = False) -> None:
     try:
-        key = get_settings().webhook_key()
+        settings = get_settings()
+        key = settings.admin_key() if admin else settings.webhook_key()
     except ConfigError:
-        raise HTTPException(503, "Webhook authentication unavailable") from None
+        service = "Admin" if admin else "Webhook"
+        raise HTTPException(503, f"{service} authentication unavailable") from None
 
-    supplied = request.headers.getlist("x-api-key")
+    supplied = request.headers.getlist("x-admin-api-key" if admin else "x-api-key")
     if len(supplied) != 1 or not compare_digest(supplied[0].encode("latin-1"), key.encode("ascii")):
         raise HTTPException(401, "Unauthorized", headers={"WWW-Authenticate": "APIKey"})
 
@@ -75,23 +77,34 @@ class WebhookRequest(Request):
             raise HTTPException(422, "Invalid inquiry") from None
 
 
-class WebhookRoute(APIRoute):
+class ProtectedRoute(APIRoute):
+    admin = False
+
     def get_route_handler(self):
         handler = super().get_route_handler()
 
         async def protected(request: Request) -> Response:
             # FastAPI normally parses the body before resolving dependencies.
-            authenticate(request)
-            types = request.headers.getlist("content-type")
-            encodings = request.headers.getlist("content-encoding")
-            if len(types) != 1 or not JSON_TYPE.fullmatch(types[0].strip()):
-                raise HTTPException(415, "Unsupported media type")
-            if encodings and (len(encodings) != 1 or encodings[0].strip().lower() != "identity"):
-                raise HTTPException(415, "Unsupported content encoding")
-
+            authenticate(request, admin=self.admin)
             try:
-                return await handler(WebhookRequest(request.scope, request.receive))
+                if request.method == "GET":
+                    return await handler(request)
+                return await handler(self.json_request(request))
             except RequestValidationError:
-                raise HTTPException(422, "Invalid inquiry") from None
+                raise HTTPException(422, "Invalid request" if self.admin else "Invalid inquiry") from None
 
         return protected
+
+    @staticmethod
+    def json_request(request: Request) -> WebhookRequest:
+        types = request.headers.getlist("content-type")
+        encodings = request.headers.getlist("content-encoding")
+        if len(types) != 1 or not JSON_TYPE.fullmatch(types[0].strip()):
+            raise HTTPException(415, "Unsupported media type")
+        if encodings and (len(encodings) != 1 or encodings[0].strip().lower() != "identity"):
+            raise HTTPException(415, "Unsupported content encoding")
+        return WebhookRequest(request.scope, request.receive)
+
+
+class WebhookRoute(ProtectedRoute):
+    pass

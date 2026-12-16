@@ -21,9 +21,12 @@ Stop application processes and back up the target database before upgrading. Con
 ```powershell
 .\.venv\Scripts\python.exe -m app.init_db
 docker compose exec -T db psql -U lead_automation -d lead_automation -c "\d inquiries"
+docker compose exec -T db psql -U lead_automation -d lead_automation -c "\d inquiry_actions"
 ```
 
 [app/init_db.py](../app/init_db.py) runs SQLAlchemy `create_all` and explicit conditional DDL in a transaction. Check for nullable `processing_token UUID`, `lease_expires_at TIMESTAMPTZ` and `slack_notified_at TIMESTAMPTZ`, plus the unique `ix_inquiries_processing_token` index. The command can be repeated. Startup does not upgrade the schema. Old `processing` rows with no lease become eligible for recovery when workers restart.
+
+For a P3 upgrade, allow time for a table lock, index creation and status constraint validation. Verify that `ck_inquiries_status` includes `resolved`, that `ix_inquiries_status_created_id` exists and that `inquiry_actions` has its inquiry foreign key and `ix_inquiry_actions_inquiry_id_id` index. Existing rows keep their statuses. Restart only matching API and worker versions after the transaction succeeds. Older code cannot reliably decode `resolved`. Avoid mixed versions and plan a backup-based rollback before upgrading.
 
 ## Inspect the queue
 
@@ -77,13 +80,56 @@ For these rows, use an authorized environment to compare the original submission
 - A permanent or exhausted Slack failure ends in `needs_review` without a second Slack attempt for that failure.
 - For a terminal analysis or CRM failure, or exhausted lease recovery, the worker tries a review alert if none was saved. A Slack error during this best-effort alert adds a note to `last_error` and ends in `needs_review`. It never starts a new retry cycle.
 
+## Manual recovery
+
+Use a private operator environment with the admin key injected separately. For example, use these PowerShell commands on loopback with a synthetic inquiry. Replace 42 with an ID from the queue. Inspect details privately without printing customer data into a terminal transcript.
+
+```powershell
+$base = 'http://127.0.0.1:8000/admin/inquiries'
+$headers = @{ 'X-Admin-API-Key' = $env:ADMIN_API_KEY }
+$queue = Invoke-RestMethod -Uri "${base}?limit=25&offset=0" -Headers $headers
+$queue.items
+$id = 42
+$record = Invoke-RestMethod -Uri "$base/$id" -Headers $headers
+$history = Invoke-RestMethod -Uri "$base/$id/actions" -Headers $headers
+```
+
+Confirm the current status, failure, prior actions and delivery checkpoints. Only `needs_review` and `failed` qualify. Choose **one** action. The reason is permanent operator-visible text. Exclude customer information, secrets and other confidential details.
+
+- **Resolve** closes the case as `resolved` without calling providers. It retains the failure, original data, analysis, retry count and delivery checkpoints. It makes no claim of successful automation and cannot be reopened by this API.
+- **Retry** is appropriate only after investigating the cause and checking for possible prior delivery. The following allowlist matches complete recorded reasons.
+
+| Recorded failure | Retry behavior |
+| --- | --- |
+| `Inquiry analysis failed (provider_failure). Retry limit reached.` | Retry an exhausted temporary provider failure. The bare provider failure is blocked. |
+| `CRM sync failed.` or `Slack notification failed.` | Retry with saved results, with or without the exact suffix ` Retry limit reached.`. |
+| `Inquiry analysis failed (invalid_model_response).`, `Inquiry analysis failed (unsafe_draft).` or `Inquiry analysis failed (unverified_contact).` | Clear intent, urgency, confidence, extracted data and draft together. The worker must analyze again. |
+
+The exact final suffix ` Review notification failed.` is accepted for analysis and CRM failures above, including after exhaustion. A Slack failure has no second review alert. Low confidence (below 0.7) or unknown intent blocks retry even when a delivery failure masks the review decision. Sensitive, injection-suspect, oversized and ambiguous inputs, expired leases, internal failures, missing reasons and all other strings are ineligible. A saved CRM ID prevents reanalysis, including when the stored analysis is incomplete or malformed.
+
+To close a case manually, use an accurate nonconfidential reason.
+
+```powershell
+$body = @{ reason = 'Handled through the support desk' } | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri "$base/$id/resolve" -Headers $headers -ContentType 'application/json' -Body $body
+```
+
+For an eligible retry, use the following alternative. **A running worker may immediately make external requests and incur charges.**
+
+```powershell
+$body = @{ reason = 'Verified delivery configuration' } | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri "$base/$id/retry" -Headers $headers -ContentType 'application/json' -Body $body
+```
+
+Retry stores the previous error in history, clears the current error, schedule, token and lease, resets the automatic retry budget and returns the inquiry to `pending`. Original payload and CRM and Slack checkpoints stay intact. Saved analysis must pass normal safety checks. Checkpoints reduce duplicates without guaranteeing exactly-once delivery. A saved Slack timestamp also suppresses a later notification. Review generated replies manually. After a timeout or conflict, read the inquiry and history again before deciding whether to act.
+
 ## Configuration and rotation
 
 Check the [startup requirements](../README.md#production-configuration) for the process you are launching. In development the repository-root `.env` supplies defaults unless `PYTHON_DOTENV_DISABLED=1` is set. In production inject `APP_ENV=production` alongside the required variables through the service manager. Do not package `.env`, pass secrets on the command line, print environment dumps or use the sample database credentials in production.
 
 Rotate secrets through the deployment secret store and restart the processes that use them. Database connections use the URL selected at import. Stop workers cleanly before replacing their credentials. Verify access through normal service monitoring without logging secrets.
 
-Only one webhook key is active per API process. To rotate it, coordinate a change with every sender, replace the secret in the deployment configuration, restart all API processes and update the senders. Old credentials then fail with `401`. Neither health check confirms webhook configuration.
+Only one key per role is active per API process. Rotate admin and webhook keys independently. Coordinate with the affected operators or senders, replace the relevant deployment secret and restart every API process. Revoke admin access by removing its key and restarting the API. Neither health check confirms key configuration.
 
 ## Logs and troubleshooting
 

@@ -1,6 +1,6 @@
 # HTTP API
 
-[Start the API](../README.md#4-run-the-api-and-worker) on `http://127.0.0.1:8000`. These are the three [application routes](../app/main.py). FastAPI also serves interactive documentation at `/docs` and `/redoc` and the schema at `/openapi.json`.
+[Start the API](../README.md#4-run-the-api-and-worker) on `http://127.0.0.1:8000`. [FastAPI](../app/main.py) also serves interactive documentation at `/docs` and `/redoc` and the schema at `/openapi.json`.
 
 **Keep this API private.** The webhook requires a shared secret. Any holder who supplies an existing identifier pair can retrieve the stored inquiry, including its payload and processing results. Use HTTPS beyond loopback and review the [security limitations](limitations.md#intake-and-data-protection).
 
@@ -119,3 +119,48 @@ For example, omitting `raw_payload` returns `422` with this fixed body. Validati
 ```
 
 The webhook transaction rolls back on database errors. After restoring connectivity, resubmit with the same `source` and `external_id` to avoid inserting a second inquiry.
+
+
+## Administrative review
+
+[Configure an independent admin key](../README.md#enable-operator-access). Send exactly one `X-Admin-API-Key` header on each request. The server compares it in constant time before body parsing or database work. OpenAPI calls this scheme `AdminAPIKey`. The webhook uses a different header and key. Never put credentials in URLs or request bodies.
+
+All five operations return JSON and `Cache-Control: no-store`. Use positive integer inquiry IDs. Success returns `200`.
+
+| Method and path | Result |
+| --- | --- |
+| `GET /admin/inquiries` | Oldest first by creation time, then ID. Each summary has `id`, `status`, `last_error`, `retry_count`, `created_at` and `updated_at`. Defaults to both `needs_review` and `failed`. Supply one `status` to select any single state, including `resolved`. |
+| `GET /admin/inquiries/{id}` | Stored inquiry in the webhook response shape plus `slack_notified_at` and `lease_expires_at`. Includes the original payload, analysis and CRM ID. Omits the processing token and masks recognizable credentials in the response copy. |
+| `GET /admin/inquiries/{id}/actions` | Administrative action records for this inquiry, highest action ID first. An existing inquiry can have an empty history. |
+| `POST /admin/inquiries/{id}/resolve` | Records manual resolution and returns the action. |
+| `POST /admin/inquiries/{id}/retry` | Makes an eligible inquiry pending and returns the action. The worker handles subsequent processing. |
+
+Credential checks include the configured database URL and its decoded password, when present. The API rejects a new reason containing a recognized credential. Each history request checks stored reasons against current credentials, so a previously accepted reason can appear as `[redacted]` after rotation. Masking only changes the response copy. The stored reason, sanitized previous error and original inquiry remain unchanged.
+
+Both lists return `{"items":[],"limit":25,"offset":0,"has_more":false}` for an empty first page. Use `limit` from 1 to 100 and a nonnegative `offset` up to 2147483647. Increase offset by limit while `has_more` is true. Concurrent changes can shift pages.
+
+Both POSTs require UTF-8 JSON such as `{"reason":"Verified delivery configuration"}` with no other fields. Use 1–500 printable characters before trimming. Whitespace-only reasons, controls and detected credentials are rejected. The webhook's 256 KiB size and media restrictions apply. Reasons persist in history. **Never include confidential data.**
+
+Example retry response
+
+```json
+{
+  "id": 12, "inquiry_id": 42, "action": "retry",
+  "previous_status": "needs_review", "new_status": "pending",
+  "reason": "Verified delivery configuration",
+  "previous_error": "CRM sync failed.", "created_at": "2026-12-15T14:00:00Z"
+}
+```
+
+For resolution, `action` is `resolve` and `new_status` is `resolved`. Missing previous errors remain null and unrecognized text appears as `Unrecognized failure.`. See [eligibility and recovery](operations.md#manual-recovery).
+
+| Code | Meaning |
+| --- | --- |
+| 400 / 413 / 415 | Invalid body length, oversized request or unsupported media type/encoding |
+| 401 | Missing, incorrect or duplicate admin header |
+| 404 | Inquiry does not exist |
+| 409 | Invalid transition or blocked retry. Refresh the record and action history. |
+| 422 | Invalid ID, status, pagination, JSON or reason |
+| 500 / 503 | Internal failure, unavailable admin configuration or database failure |
+
+Detail responses may contain sensitive customer data. Treat all submitted content and generated drafts as untrusted text. Never execute it, render it as HTML or forward it automatically.

@@ -2,6 +2,7 @@ import os
 import re
 from dataclasses import dataclass, field
 from functools import lru_cache
+from hmac import compare_digest
 from pathlib import Path
 
 from dotenv import dotenv_values
@@ -54,6 +55,7 @@ class Settings:
     environment: str
     database_url: SecretStr
     webhook_api_key: SecretStr
+    admin_api_key: SecretStr
     openai_api_key: SecretStr
     openai_model: str = field(repr=False)
     hubspot_access_token: SecretStr
@@ -89,7 +91,18 @@ class Settings:
                 raise ConfigError("DATABASE_URL is missing or invalid.")
         return url.set(drivername="postgresql+psycopg")
 
+    def _check_separation(self) -> None:
+        admin = self.admin_api_key.get_secret_value()
+        webhook = self.webhook_api_key.get_secret_value()
+        if admin and compare_digest(admin.encode(), webhook.encode()):
+            raise ConfigError("ADMIN_API_KEY and WEBHOOK_API_KEY must differ.")
+
+    def admin_key(self) -> str:
+        self._check_separation()
+        return _token(self.admin_api_key, "ADMIN_API_KEY", minimum=32)
+
     def webhook_key(self) -> str:
+        self._check_separation()
         return _token(self.webhook_api_key, "WEBHOOK_API_KEY", minimum=32)
 
     def openai_key(self) -> str:
@@ -110,6 +123,7 @@ class Settings:
 
     def validate_api(self) -> None:
         self.database()
+        self._check_separation()
         if self.environment == "production":
             self.webhook_key()
 
@@ -137,6 +151,7 @@ def get_settings() -> Settings:
         environment=environment,
         database_url=SecretStr(value("DATABASE_URL")),
         webhook_api_key=SecretStr(value("WEBHOOK_API_KEY")),
+        admin_api_key=SecretStr(value("ADMIN_API_KEY")),
         openai_api_key=SecretStr(value("OPENAI_API_KEY").strip()),
         openai_model=value("OPENAI_MODEL").strip() or DEFAULT_MODEL,
         hubspot_access_token=SecretStr(value("HUBSPOT_ACCESS_TOKEN").strip()),

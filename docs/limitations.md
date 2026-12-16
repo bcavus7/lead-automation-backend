@@ -28,14 +28,20 @@ Explicit sender fields and recognizable first-person statements provide attribut
 
 ## Human review
 
-`needs_review` records a reason in PostgreSQL. A Slack alert can fail, and `failed` rows may have no alert. Operators must [inspect both states](operations.md#inspect-the-queue). There is no review UI, assignee, acknowledgment, approval, resolution or requeue endpoint. Confirm who monitors the queue, investigates missed alerts and authorizes corrective action.
+A Slack alert can fail, and `failed` rows may have no alert. Assign responsibility for [review and manual recovery](operations.md#manual-recovery). One shared administrative key grants access to all inquiries and actions. It cannot establish individual identity. There is no dashboard, assignment, separate approval role, bulk recovery or API for changing history. Database administrators can still alter records. Keep operator reasons free of confidential data.
+
+Restrict administrative HTTP routes to trusted networks and authorized operators. Enforce HTTPS beyond loopback and redact both authentication headers, bodies and responses in proxies, logs and tracing. Public OpenAPI describes the routes even when disabled. Detail responses contain sensitive customer data and untrusted drafts. `no-store` does not prevent copying or screen capture.
+
+Masking in inquiry details and action history is heuristic. It can miss confidential values, unusual encodings and credentials no longer configured. A short password can also hide unrelated text. Stored data remains intact, so keep secrets out of payloads and operator reasons even when a response masks them.
+
+Retry authorization depends on exact worker messages. New or legacy wording may require manual investigation. Repeated manual retries across separate failures can incur charges and duplicate external effects. There is no request idempotency key. Inspect history before repeating a request. Generated replies always need human review.
 
 ## Configuration and migrations
 
 - Production mode requires explicit `APP_ENV=production` injection. The deployment platform must handle secret storage, delivery and rotation. Restart processes after changes, especially when switching database URLs.
 - [Configuration validation](../README.md#production-configuration) checks syntax and required values offline. Credentials can still be expired or lack permissions. Development defers integration checks until use. Health checks cannot confirm provider access, worker progress or schema compatibility. [Testing](testing.md) disables local file loading and requires a separate test database URL.
 - The Compose database settings are defined in YAML independently of the application URL. Editing `.env` does not change credentials in an initialized PostgreSQL volume.
-- The [explicit schema upgrade](operations.md#schema-upgrades) handles missing tables and specific reliability additions. It has no migration history, downgrade path or general repair for incorrect column types and constraints.
+- The [explicit schema upgrade](operations.md#schema-upgrades) handles missing tables, reliability columns and the P3 status constraint. It has no migration history, downgrade path or general repair for incorrect column types and constraints.
 
 ## Decisions before deployment
 

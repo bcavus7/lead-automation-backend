@@ -7,6 +7,7 @@ from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 
+from .admin import router as admin_router
 from .config import get_settings
 from .database import SessionLocal
 from .models import Inquiry
@@ -90,3 +91,4 @@ def receive_inquiry(payload: InquiryCreate, response: Response) -> InquiryRead:
 
 
 app.include_router(webhooks)
+app.include_router(admin_router)

@@ -63,7 +63,13 @@ The [SQLAlchemy model](../app/models.py) uses a generated integer primary key, P
 | `processing_token`, `lease_expires_at` | Unique claim identifier and expiry. Only a current owner can persist progress. |
 | `created_at`, `updated_at` | Creation and latest SQLAlchemy update, including lease renewals. |
 
-`pending` covers both new and delayed work. `processing` indicates a claim. `completed`, `needs_review` and `failed` are terminal for the worker. A successful completion clears the previous error and schedule and retains the retry count. The worker leaves earlier checkpoints in place on failure.
+`pending` covers new, manually retried and delayed work. `processing` indicates a claim. The worker never claims `completed`, `needs_review`, `failed` or `resolved`. A successful automated completion clears the previous error and schedule and retains the retry count. The worker leaves earlier checkpoints in place on failure.
+
+## Human intervention
+
+The [administrative router](../app/admin.py) authenticates before body parsing and uses a separate OpenAPI security scheme. Only `needs_review` and `failed` can transition to `resolved` or back to `pending` under the [retry rules](operations.md#manual-recovery). Each mutation reads the inquiry under PostgreSQL `FOR UPDATE`, checks the locked row and commits the transition and action together. A waiting request sees the committed state. Any insert or commit failure rolls back the transaction.
+
+The `inquiry_actions` table stores the inquiry foreign key, action, old and new statuses, operator reason, sanitized previous error and timestamp. An index on `(inquiry_id, id)` supports newest-first history. The API has no history edit or delete operation. No operator request performs delivery. The worker applies normal input, analysis, ownership and checkpoint checks on resumption.
 
 ## Integration boundaries
 
