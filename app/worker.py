@@ -62,7 +62,12 @@ def main() -> None:
     get_settings().validate_worker()
     configure_events()
     stop = Event()
-    signal.signal(signal.SIGINT, lambda signum, frame: stop.set())
+
+    def request_stop(signum, frame):
+        stop.set()
+
+    signal.signal(signal.SIGINT, request_stop)
+    signal.signal(signal.SIGTERM, request_stop)
     log_event("worker_started")
     while not stop.is_set():
         try:

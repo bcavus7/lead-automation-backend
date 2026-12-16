@@ -2,6 +2,8 @@
 
 ## Start and stop
 
+For containers, follow the [deployment guide](deployment.md). The worker handles SIGTERM like Ctrl+C and stops polling after its current attempt.
+
 Follow the [setup and launch commands](../README.md#local-setup) from the repository root. Start `db` first, wait for readiness and initialize the schema when needed. Start the API and check both health routes. Inspect the queue and confirm the integration settings before starting the worker in a separate PowerShell window.
 
 The API accepts submissions while the worker is offline. The worker can process existing rows without the API. Each worker processes one row at a time and waits five seconds when idle or after a database error during claiming. There is no dry-run mode.

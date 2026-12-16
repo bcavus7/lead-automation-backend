@@ -1,0 +1,53 @@
+name: lead-automation-production
+
+x-runtime: &runtime
+  image: ${LEAD_IMAGE:?Set the release image reference}
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+x-common-env: &common-env
+  APP_ENV: production
+  DATABASE_URL: ${DATABASE_URL:?Set the external PostgreSQL URL}
+
+services:
+  migrate:
+    <<: *runtime
+    environment: *common-env
+    command: ["python", "-m", "app.init_db"]
+    restart: "no"
+
+  api:
+    <<: *runtime
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      <<: *common-env
+      WEBHOOK_API_KEY: ${WEBHOOK_API_KEY:?Set the webhook key}
+      ADMIN_API_KEY: ${ADMIN_API_KEY:-}
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=3).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+    stop_grace_period: 45s
+
+  worker:
+    <<: *runtime
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      <<: *common-env
+      OPENAI_API_KEY: ${OPENAI_API_KEY:?Set the OpenAI key}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4.1-mini}
+      HUBSPOT_ACCESS_TOKEN: ${HUBSPOT_ACCESS_TOKEN:?Set the HubSpot token}
+      SLACK_WEBHOOK_URL: ${SLACK_WEBHOOK_URL:?Set the Slack webhook}
+    command: ["python", "-m", "app.worker"]
+    restart: unless-stopped
+    stop_grace_period: 5m

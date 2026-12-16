@@ -1,0 +1,6 @@
+# Allow only runtime inputs. Excludes .env*, credentials, .git, .venv and local artifacts.
+**
+!requirements.txt
+!app/
+app/**
+!app/*.py

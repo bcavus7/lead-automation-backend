@@ -1,3 +1,4 @@
+import signal
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from threading import Barrier, Event
@@ -14,6 +15,26 @@ from app.models import Inquiry
 
 PAST = datetime(2020, 1, 1, tzinfo=timezone.utc)
 FUTURE = datetime(2100, 1, 1, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+def test_shutdown_finishes_current_attempt_without_claiming_more(monkeypatch, signum):
+    handlers = {}
+    inquiry = object()
+    claim = Mock(side_effect=[(inquiry, False)])
+    finished = []
+
+    def process(item, *, abandoned):
+        handlers[signum](signum, None)
+        finished.append((item, abandoned))
+
+    monkeypatch.setattr(worker.signal, "signal", handlers.__setitem__)
+    monkeypatch.setattr(worker, "claim_next_inquiry", claim)
+    monkeypatch.setattr(worker, "process_inquiry", process)
+    worker.main()
+
+    assert finished == [(inquiry, False)]
+    claim.assert_called_once_with()
 
 
 def test_worker_continues_after_failure_and_waits_only_when_idle(db, services, analysis, monkeypatch):

@@ -156,6 +156,9 @@ app/
 tests/                          Pytest fixtures and twelve test modules
 docs/                           Developer and operator guides
 docker-compose.yml              Local PostgreSQL service
+Dockerfile, .dockerignore       Shared runtime image and build context rules
+compose.production.yml          Migration, API and worker services
+.github/workflows/ci.yml        Isolated PostgreSQL test job
 .env.example                    Sample application settings
 requirements.txt                Runtime pins
 requirements-dev.txt            Runtime requirements plus Pytest
@@ -163,6 +166,7 @@ requirements-dev.txt            Runtime requirements plus Pytest
 
 ## Guides
 
+- [Container deployment](docs/deployment.md) covers the shared image, migration gate, HTTPS, shutdown and rollback.
 - [Architecture](docs/architecture.md) covers processing decisions, ownership and checkpoints.
 - [API](docs/api.md) includes a synthetic webhook request, responses and duplicate handling.
 - [Operations](docs/operations.md) covers service control, monitoring, alert thresholds, queue inspection, recovery and troubleshooting.

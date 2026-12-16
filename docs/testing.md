@@ -2,6 +2,8 @@
 
 Run from the repository root in Windows PowerShell. The suite uses a real local PostgreSQL database and mocked external services. Leave the API and worker stopped. No provider credentials are needed.
 
+The [CI workflow](../.github/workflows/ci.yml) runs the complete suite on pushes and pull requests with Python 3.13.5 and a fresh PostgreSQL 18 service on a GitHub-hosted Linux runner. The job supplies a disposable test login and the dynamically assigned port. No repository secrets or deployment steps are required.
+
 ## Install the test dependencies
 
 Create `.venv` as described in [local setup](../README.md#1-install-dependencies), then install [requirements-dev.txt](../requirements-dev.txt). It includes the runtime requirements and `pytest==9.2.0`.
@@ -92,7 +94,7 @@ These are observations from one focused run. The test exercises the installed SD
 
 ## Current coverage
 
-The **587 collected cases** include parameterized examples. These counts describe tested behaviors and do not measure line coverage.
+The **589 collected cases** include parameterized examples. These counts describe tested behaviors and do not measure line coverage.
 
 | Module | Cases | Behaviors |
 | --- | ---: | --- |
@@ -107,7 +109,7 @@ The **587 collected cases** include parameterized examples. These counts describ
 | [HubSpot](../tests/test_crm.py) | 21 | Create, update, conflict recovery, omitted fields, missing email, ownership loss and errors |
 | [Slack](../tests/test_slack.py) | 16 | Plain text, preview flags, blank messages, credentials, acknowledgments and errors |
 | [Pipeline](../tests/test_pipeline.py) | 43 | Rule order, sanitized review categories, retry limits, checkpoint reuse, rejection of unsafe drafts and conflicting sender details before CRM, ownership and saved results |
-| [Worker](../tests/test_worker.py) | 12 | Polling, due times, locking, concurrent claims, heartbeat, recovery and stale workers |
+| [Worker](../tests/test_worker.py) | 14 | SIGINT and SIGTERM during processing, polling, due times, locking, concurrent claims, heartbeat, recovery and stale workers |
 
 ## Isolation and limits
 
