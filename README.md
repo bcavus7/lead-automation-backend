@@ -153,7 +153,7 @@ app/
   failures.py                   Controlled worker and operator failure reasons
   llm.py, crm.py, slack.py      External service clients
   integrations.py               Shared integration errors and logging safeguards
-tests/                          Pytest fixtures and eleven test modules
+tests/                          Pytest fixtures and twelve test modules
 docs/                           Developer and operator guides
 docker-compose.yml              Local PostgreSQL service
 .env.example                    Sample application settings
@@ -167,5 +167,5 @@ requirements-dev.txt            Runtime requirements plus Pytest
 - [API](docs/api.md) includes a synthetic webhook request, responses and duplicate handling.
 - [Operations](docs/operations.md) covers service control, monitoring, alert thresholds, queue inspection, recovery and troubleshooting.
 - [Backup and recovery](docs/recovery.md) includes PowerShell commands for a custom PostgreSQL archive and a separate verification database.
-- [Testing](docs/testing.md) explains database isolation and the test commands.
+- [Testing](docs/testing.md) explains database isolation and the test commands. See the [100-inquiry rehearsal](docs/testing.md#synthetic-workload) for measured local results.
 - [Limitations](docs/limitations.md) lists deployment gaps and decisions to confirm with clients.

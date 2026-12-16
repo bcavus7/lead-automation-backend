@@ -29,6 +29,14 @@ def authenticate(request: Request, *, admin: bool = False) -> None:
         raise HTTPException(401, "Unauthorized", headers={"WWW-Authenticate": "APIKey"})
 
 
+def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    # Reject ambiguous fields before the decoder discards an earlier value.
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError
+    return result
+
+
 def validate_json_values(value) -> None:
     # Python's JSON decoder accepts values that PostgreSQL text and JSONB reject.
     if isinstance(value, str):
@@ -70,7 +78,7 @@ class WebhookRequest(Request):
     async def json(self):
         # Decode explicitly. json.loads(bytes) also accepts UTF-16 and UTF-32.
         try:
-            value = json.loads((await self.body()).decode("utf-8"))
+            value = json.loads((await self.body()).decode("utf-8"), object_pairs_hook=_unique_object)
             validate_json_values(value)
             return value
         except (ValueError, RecursionError):

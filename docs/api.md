@@ -48,7 +48,7 @@ All three fields are required by [InquiryCreate](../app/schemas.py).
 
 - `source` and `external_id` must be nonblank strings of at most 100 and 255 characters respectively. Whitespace counts toward the limits and is preserved for duplicate matching.
 - `raw_payload` must be a JSON object. It can be empty or include nested JSON values. No specific contact or message key is required. Avoid NUL characters, unpaired Unicode surrogates and non-finite numbers.
-- Extra top-level fields are ignored. Callers cannot set the processing status.
+- Extra top-level fields are ignored. Callers cannot set the processing status. Repeated JSON keys at any nesting level return `422`, including keys that become identical after escape decoding. Separate requests with the same source and external ID retain the usual duplicate behavior.
 
 Webhook acceptance only confirms storage. For later [AI analysis](architecture.md#ai-input-and-output), prefer a plain-text `raw_payload.message` and put sender fields under `raw_payload.contact`. Omit credentials, payment details and unrelated metadata at the source. The original payload is stored and returned even when the worker excludes fields from the model request.
 
@@ -173,7 +173,7 @@ Credential checks include the configured database URL and its decoded password, 
 
 Both lists return `{"items":[],"limit":25,"offset":0,"has_more":false}` for an empty first page. Use `limit` from 1 to 100 and a nonnegative `offset` up to 2147483647. Increase offset by limit while `has_more` is true. Concurrent changes can shift pages.
 
-Both POSTs require UTF-8 JSON such as `{"reason":"Verified delivery configuration"}` with no other fields. Use 1–500 printable characters before trimming. Whitespace-only reasons, controls and detected credentials are rejected. The webhook's 256 KiB size and media restrictions apply. Reasons persist in history. **Never include confidential data.**
+Both POSTs require UTF-8 JSON such as `{"reason":"Verified delivery configuration"}` with exactly one `reason` field and no other fields. Use 1–500 printable characters before trimming. Whitespace-only reasons, controls and detected credentials are rejected. The webhook's 256 KiB size and media restrictions apply. Reasons persist in history. **Never include confidential data.**
 
 Example retry response
 

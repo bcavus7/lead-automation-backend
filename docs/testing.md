@@ -64,14 +64,41 @@ Choose one line to run an individual module. Replace `-q` with `-vv -x` to show 
 .\.venv\Scripts\python.exe -m pytest -q tests/test_worker.py
 ```
 
+## Synthetic workload
+
+Use the [dedicated PostgreSQL setup](#prepare-postgresql) above. Leave the API and worker stopped. From the repository root in Windows PowerShell, use the following commands with the local Compose defaults. For custom test credentials, inject the dedicated test URL instead of deriving it from the sample.
+
+```powershell
+$sample = Get-Content .env.example | Where-Object { $_ -like 'DATABASE_URL=*' }
+$env:TEST_DATABASE_URL = ($sample -replace '^DATABASE_URL=', '') -replace '/lead_automation$', '/lead_automation_pytest'
+.\.venv\Scripts\python.exe -m pytest -q -s tests/test_workload.py
+```
+
+The [workload test](../tests/test_workload.py) compresses the upper end of 50–100 daily inquiries into one burst. Eight threads submit small support-form messages through FastAPI TestClient. Every fifth event is delivered twice. Times use a monotonic clock around each in-process POST, with nearest-rank percentiles over all 120 requests. Throughput includes dispatch and response handling. Setup and worker processing are timed separately from intake.
+
+| Local P9 rehearsal on Windows with PostgreSQL 18 | Result |
+| --- | --- |
+| Intake | 120 requests in 0.583 s, 205.76 requests/s, 171.46 unique inquiries/s |
+| Response times | p50 35.25 ms, p95 70.92 ms, p99 92.54 ms, maximum 96.85 ms |
+| Persistence | 100 created (201), 20 duplicates (200), 100 distinct rows, zero unexpected responses |
+| Four concurrent processing loops | 100 inquiries in 2.217 s, 45.11 inquiries/s including accelerated recovery |
+| Outcomes before manual resolution | 90 completed, 10 low-confidence reviews, zero failed or stranded claims |
+
+Each initial inquiry was claimed once. One simulated interruption occurred after the mocked CRM accepted a contact and before its local checkpoint committed. The test advances the lease expiry and retry time on that synthetic row. Four contenders race for each recovery step. One succeeds each time. Across the run there were 100 structured analyses, 91 contact lookups, 90 creates, one reconciliation update and 20 Slack alerts (10 urgent and 10 review). An authenticated operator resolved one review and the test checked its action history.
+
+The two security cases cover duplicate JSON keys in a nested sender object and an administrative reason. Both must return a sanitized `422` without database changes. Existing modules cover credential separation, request limits, AI safety, logging and administrative authorization.
+
+These are observations from one focused run. The test exercises the installed SDK and integration clients with in-memory HTTP transports and real PostgreSQL transactions. It excludes server networking, TLS, production logging overhead, live provider latency and rate limits, polling and actual lease/backoff waits. Timings are informational and vary by host. They do not establish production capacity or a service-level guarantee.
+
 ## Current coverage
 
-The **584 collected cases** include parameterized examples. These counts describe tested behaviors and do not measure line coverage.
+The **587 collected cases** include parameterized examples. These counts describe tested behaviors and do not measure line coverage.
 
 | Module | Cases | Behaviors |
 | --- | ---: | --- |
 | [Administration](../tests/test_admin.py) | 104 | Separate keys, request safeguards, inspection, password masking, credential rotation, pagination, resolution, retry eligibility, safety checks, CRM and Slack recovery, history, rollback and competing operators |
 | [Monitoring](../tests/test_monitoring.py) | 16 | Admin access, empty and mixed queues, retries, leases, notification counts, schema incompatibility, sanitized failures and structured event logs |
+| [Workload](../tests/test_workload.py) | 3 | Concurrent intake and deduplication, concurrent claims and recovery, mocked provider delivery, human resolution, ambiguous JSON rejection |
 | [Schema](../tests/test_schema.py) | 19 | Fresh, pre-lease, P3, P5 and P6 layouts, history and record preservation, unsupported versions, rollback, concurrent migration exclusion, schema isolation and action constraints |
 | [Delivery](../tests/test_delivery.py) | 44 | CRM reconciliation, Slack outcomes, checkpoint failures, lease recovery, operator races, independent alerts and legacy suppression |
 | [API](../tests/test_api.py) | 62 | Public health checks, key enforcement, streamed byte limits, media types, identifier bounds, legacy response compatibility, sanitized errors, persistence, duplicate races and rollback |
