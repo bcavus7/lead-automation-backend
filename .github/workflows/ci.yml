@@ -49,3 +49,59 @@ jobs:
         run: docker build --tag "lead-automation:${GITHUB_SHA}" .
       - name: Verify tagged image
         run: docker image inspect --format '{{.Id}}' "lead-automation:${GITHUB_SHA}"
+      - name: Publish and verify immutable ECR image
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_REGION: us-east-2
+          REPOSITORY: lead-automation
+        run: |
+          set -euo pipefail
+          : "${AWS_ACCESS_KEY_ID:?Missing AWS_ACCESS_KEY_ID}" "${AWS_SECRET_ACCESS_KEY:?Missing AWS_SECRET_ACCESS_KEY}"
+          account=$(aws sts get-caller-identity --query Account --output text 2>/dev/null) || {
+            echo "::error::Could not identify the AWS account."
+            exit 1
+          }
+          [[ "$account" =~ ^[0-9]{12}$ ]] || exit 1
+          echo "::add-mask::$account"
+          registry="$account.dkr.ecr.$AWS_REGION.amazonaws.com"
+          image="$registry/$REPOSITORY:$GITHUB_SHA"
+
+          lookup_digest() {
+            aws ecr describe-images --repository-name "$REPOSITORY" \
+              --image-ids "imageTag=$GITHUB_SHA" --query 'imageDetails[0].imageDigest' --output text
+          }
+
+          # Only a missing tag permits a push. Access and service errors must fail closed.
+          if digest=$(lookup_digest 2>&1); then
+            echo "Tag already exists. Skipping immutable push."
+          elif [[ "$digest" == *"(ImageNotFoundException)"* ]]; then
+            export DOCKER_CONFIG
+            DOCKER_CONFIG=$(mktemp -d "$RUNNER_TEMP/ecr.XXXXXXXX")
+            cleanup() {
+              docker logout "$registry" >/dev/null || true
+              rm -rf -- "$DOCKER_CONFIG"
+            }
+            trap cleanup EXIT
+            aws ecr get-login-password 2>/dev/null | docker login --username AWS --password-stdin "$registry"
+            docker tag "$REPOSITORY:$GITHUB_SHA" "$image"
+            pushed=$(docker push "$image" | awk '{for (i=1; i<NF; i++) if ($i=="digest:") print $(i+1)}')
+            digest=$(lookup_digest 2>/dev/null) || {
+              echo "::error::Could not verify the ECR image tag."
+              exit 1
+            }
+            if [[ "$digest" != "$pushed" ]]; then
+              echo "::error::ECR digest does not match the pushed image."
+              exit 1
+            fi
+          else
+            echo "::error::Could not check the ECR image tag."
+            exit 1
+          fi
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Invalid ECR image digest."
+            exit 1
+          fi
+          echo "Verified $image at $digest"
