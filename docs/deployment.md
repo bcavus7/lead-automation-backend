@@ -1,6 +1,30 @@
 # Manual container deployment
 
-Use a Linux Docker engine with current Compose v2 or later. The [production example](../compose.production.yml) runs a single API and worker with an external PostgreSQL database. CI runs tests only. Plan a maintenance window for upgrades.
+Use a Linux Docker engine with current Compose v2 or later. The [production example](../compose.production.yml) runs a single API and worker with an external PostgreSQL database. Production releases remain manual. Plan a maintenance window for upgrades.
+
+## Automated staging rollback
+
+The [workflow](../.github/workflows/ci.yml) publishes verified main builds to ECR. With `STAGING_DEPLOY_ENABLED=true` it checks the current main commit and requests deployment through SSM on `STAGING_INSTANCE_ID`. Install the updated [script](../deploy/staging-deploy.sh) at `/opt/lead-automation/deploy/staging-deploy.sh` alongside the existing project layout on the host. The [staging stack](../compose.staging.yml) has no host ports and uses synthetic provider settings.
+
+The first fully verified deployment establishes the rollback baseline. Under the deployment lock, the script atomically replaces `/var/lib/lead-automation-staging/last-known-good.digest` only after the API, schema, authentication, intake, deduplication, cleanup, worker and image checks pass. Retain the referenced image in ECR and preserve the host state directory and PostgreSQL volume.
+
+- Preparation failures before shutdown leave the existing deployment alone. A failed release after shutdown stops the API and worker and permits one rollback attempt.
+- The saved image checks the current schema in a read-only transaction before application startup. Rollback runs no migrations, restores no backups and repeats the same application checks. It cannot undo committed migrations, data changes or external effects.
+- SSM exit code `42` means the prior image passed verification again. GitHub Actions still fails the candidate. For a missing baseline, incompatible schema or unsuccessful rollback, inspect SSM and service state before intervening. Keep writers stopped and deploy a compatible fix. A corrupt digest is rejected before shutdown.
+
+The CI test job also runs `bash deploy/test-staging-rollback.sh`. Run it from the repository root on Linux with Bash, OpenSSL, flock and standard shell utilities. The tests use temporary host state and mock both CLIs. No cloud credentials or running Docker engine are needed.
+
+### Manual staging rollback drill
+
+**Expect a staging interruption and a failed GitHub Actions run.** Schedule a maintenance window. Confirm the host has the rollback script, a successful baseline for the current schema, and access to its saved image. Record the baseline digest before starting. Use the current deployed revision of `main` so the drill does not introduce new migrations. Candidate migrations run normally and cannot be undone by image rollback.
+
+1. Confirm `STAGING_INSTANCE_ID` points to the intended isolated staging host and `STAGING_DEPLOY_ENABLED=true`. Keep other releases out of the drill window.
+2. In GitHub Actions, select **Backend CI → Run workflow**, choose **main**, check the **rollback_drill** boolean and run. An unchecked input, another branch or disabled staging skips the drill.
+3. After tests, CI builds the normal backend locally, then derives a separate image whose default command exits with code `73`. CI verifies that exit code and publishes only `rollback-drill-<run_id>-<run_attempt>`. The drill never publishes a commit SHA tag. The verified ECR digest follows the usual main HEAD check and SSM path.
+4. Confirm the candidate failed during API startup. Compose overrides the command for migrations, while the API uses the intentionally failing default. The saved image must pass the read-only schema check and full staging verification.
+5. Look for SSM response code `42` and the CI error **Staging deployment failed. Rollback to the last verified image succeeded.** Confirm the saved digest is unchanged and both API and worker run that release. A stale-commit skip, a generic failure or an unexpected successful candidate does not demonstrate rollback.
+
+If recovery is unverified, inspect SSM and the staging services before proceeding. Retain the known-good image and apply the repository's retention policy to drill tags. Restore the deployment enablement setting if it was changed for the exercise.
 
 ## Build and configure
 

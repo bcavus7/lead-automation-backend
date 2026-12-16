@@ -25,11 +25,21 @@ cleanup() {
     docker logout "$registry" >/dev/null 2>&1 || true
   fi
   rm -rf -- "$work"
-  if (( result != 0 )); then
+  if (( result != 0 )) && [[ -n $phase ]]; then
     echo "Staging deployment failed during $phase." >&2
+    exit 1
   fi
 }
 trap cleanup EXIT
+
+phase='reading last verified digest'
+known_good="$state/last-known-good.digest"
+previous=
+if [[ -e $known_good ]]; then
+  mapfile -t saved < "$known_good"
+  [[ ${#saved[@]} == 1 && ${saved[0]} =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
+  previous=${saved[0]}
+fi
 
 # Use a clean AWS credential chain so only the instance profile is available.
 instance_aws() {
@@ -77,24 +87,11 @@ verify_container() {
   [[ $actual == "running $STAGING_IMAGE $image_id" ]] || exit 1
 }
 
-phase='configuration'
-compose config --quiet
-phase='service shutdown'
-compose stop api worker
-phase='database readiness'
-compose up -d --wait --wait-timeout 120 db
-phase='migration'
-compose run --rm --no-deps -T --pull never migrate >/dev/null
-phase='API startup and digest verification'
-compose up -d --no-deps --pull never --wait --wait-timeout 120 api
-verify_container api
-worker_id=$(compose ps -q --status running worker)
-[[ -z $worker_id ]] || exit 1
-
-phase='API verification and synthetic cleanup'
+verify_intake() {
 # Run inside the isolated API container. Keep keys out of arguments and SSM output.
-compose exec -T api python - <<'PY'
+compose exec -T api python - "$probe_id" <<'PY'
 import os
+import sys
 from uuid import uuid4
 
 import httpx
@@ -118,7 +115,7 @@ with httpx.Client(base_url="http://127.0.0.1:8000", timeout=5, trust_env=False) 
     print("API, database and schema checks passed.", flush=True)
 
     source = "staging-verification"
-    external_id = uuid4().hex
+    external_id = sys.argv[1]
     payload = {"message": "Synthetic staging check", "probe": uuid4().hex}
     body = {"source": source, "external_id": external_id, "raw_payload": payload}
     identity = (Inquiry.source == source, Inquiry.external_id == external_id)
@@ -155,19 +152,116 @@ with httpx.Client(base_url="http://127.0.0.1:8000", timeout=5, trust_env=False) 
             require(db.execute(lookup).first() is None)
         print("Synthetic record cleanup verified.", flush=True)
 PY
+}
 
-phase='worker startup and digest verification'
-# A fresh container keeps previous startup events out of this check.
-compose up -d --no-deps --force-recreate --pull never --wait --wait-timeout 120 worker
-worker_id=$(compose ps -q worker)
-[[ -n $worker_id ]] || exit 1
-for attempt in {1..30}; do
-  if docker logs "$worker_id" 2>&1 | grep -F '"event":"worker_started"' >/dev/null; then
-    break
+check_rollback_schema() {
+  # Override the migration service command. Only the previous image can judge
+  # whether it understands the database left by the candidate.
+  compose run --rm --no-deps -T --pull never migrate python - <<'PY'
+from sqlalchemy import text
+from app.database import engine
+from app.init_db import check_current_schema
+
+with engine.begin() as db:
+    db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+    if engine.url.host != "db" or db.scalar(text("SELECT current_database()")) != "lead_automation_staging":
+        raise RuntimeError("Unexpected staging database")
+    check_current_schema(db)
+PY
+}
+
+start_and_verify() {
+  local worker_id attempt
+  phase='API startup and digest verification'
+  compose up -d --no-deps --pull never --wait --wait-timeout 120 api
+  verify_container api
+  worker_id=$(compose ps -q --status running worker)
+  [[ -z $worker_id ]] || exit 1
+
+  phase='API verification and synthetic cleanup'
+  verify_intake
+
+  phase='worker startup and digest verification'
+  # A fresh container keeps previous startup events out of this check.
+  compose up -d --no-deps --force-recreate --pull never --wait --wait-timeout 120 worker
+  worker_id=$(compose ps -q worker)
+  [[ -n $worker_id ]] || exit 1
+  for attempt in {1..30}; do
+    if docker logs "$worker_id" 2>&1 | grep -F '"event":"worker_started"' >/dev/null; then
+      break
+    fi
+    (( attempt < 30 )) || exit 1
+    sleep 1
+  done
+  verify_container worker
+  verify_container api
+}
+
+# Run each attempt with errexit in its own shell. An if/|| around the function
+# would disable errexit inside the verification steps.
+attempt_release() (
+  set -e
+  release=$1
+  trap 'if (( $? != 0 )); then echo "$release failed during $phase." >&2; fi' EXIT
+  phase='database readiness'
+  compose up -d --wait --wait-timeout 120 db
+  if [[ $release == Candidate ]]; then
+    phase='migration'
+    compose run --rm --no-deps -T --pull never migrate >/dev/null
+  else
+    phase='loading last verified image'
+    export STAGING_IMAGE="$registry/lead-automation@$previous"
+    if ! docker image inspect "$STAGING_IMAGE" >/dev/null 2>&1; then
+      docker pull "$STAGING_IMAGE" >/dev/null 2>&1
+    fi
+    image_id=$(docker image inspect --format '{{.Id}}' "$STAGING_IMAGE")
+    [[ $image_id =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
+    phase='read-only schema compatibility check'
+    check_rollback_schema
   fi
-  (( attempt < 30 )) || exit 1
-  sleep 1
-done
-verify_container worker
-verify_container api
-echo "Staging started at $digest."
+  start_and_verify
+  if [[ $release == Candidate ]]; then
+    phase='saving verified digest'
+    printf '%s\n' "$digest" > "$work/verified"
+    mv -T "$work/verified" "$known_good"
+  fi
+)
+
+phase='configuration'
+compose config --quiet
+# Reuse the identity so a leftover candidate probe blocks worker startup on rollback.
+probe_id=$(openssl rand -hex 16)
+[[ $probe_id =~ ^[0-9a-f]{32}$ ]] || exit 1
+phase='service shutdown'
+compose stop api worker
+phase=
+set +e
+attempt_release Candidate
+candidate_status=$?
+set -e
+if (( candidate_status == 0 )); then
+  echo "Staging verified at $digest."
+  exit 0
+fi
+
+phase='stopping failed candidate'
+compose stop api worker
+phase=
+if [[ -z $previous ]]; then
+  echo 'No verified staging digest available. Services remain stopped.' >&2
+  exit 1
+fi
+
+echo "Attempting staging rollback to $previous."
+set +e
+attempt_release Rollback
+rollback_status=$?
+set -e
+if (( rollback_status == 0 )); then
+  echo "Rollback succeeded and verified at $previous. Candidate deployment failed." >&2
+  exit 42
+fi
+phase='stopping unverified rollback'
+compose stop api worker
+echo 'Rollback failed. Services stopped. Manual intervention required.' >&2
+exit 1

@@ -1,12 +1,24 @@
 name: Backend CI
 
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      rollback_drill:
+        description: Intentionally fail staging API startup to exercise rollback
+        type: boolean
+        required: true
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   test:
+    if: >-
+      github.event_name != 'workflow_dispatch' ||
+      (inputs.rollback_drill == true && github.ref == 'refs/heads/main' && vars.STAGING_DEPLOY_ENABLED == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     services:
@@ -36,6 +48,8 @@ jobs:
           PYTHON_DOTENV_DISABLED: "1"
           TEST_DATABASE_URL: postgresql+psycopg://pytest:disposable_ci_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/lead_automation_pytest
         run: python -m pytest -q
+      - name: Test staging rollback offline
+        run: bash deploy/test-staging-rollback.sh
 
   docker-build:
     needs: test
@@ -51,17 +65,47 @@ jobs:
         run: docker build --tag "lead-automation:${GITHUB_SHA}" .
       - name: Verify tagged image
         run: docker image inspect --format '{{.Id}}' "lead-automation:${GITHUB_SHA}"
+      - name: Build and check intentionally failing staging image
+        id: drill
+        if: >-
+          github.event_name == 'workflow_dispatch' && inputs.rollback_drill == true &&
+          github.ref == 'refs/heads/main' && vars.STAGING_DEPLOY_ENABLED == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="rollback-drill-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          docker build --network none --tag "lead-automation:$tag" - <<EOF
+          FROM lead-automation:${GITHUB_SHA}
+          CMD ["python", "-c", "raise SystemExit(73)"]
+          EOF
+          status=0
+          docker run --rm --pull never --network none "lead-automation:$tag" || status=$?
+          if [[ "$status" != 73 ]]; then
+            echo "::error::Drill image did not exit as intended."
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - name: Publish and verify immutable ECR image
         id: publish
-        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: >-
+          success() && github.ref == 'refs/heads/main' &&
+          (github.event_name == 'push' ||
+           (github.event_name == 'workflow_dispatch' && inputs.rollback_drill == true &&
+            vars.STAGING_DEPLOY_ENABLED == 'true' && steps.drill.outcome == 'success'))
         shell: bash
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           AWS_REGION: us-east-2
           REPOSITORY: lead-automation
+          DRILL_TAG: ${{ steps.drill.outputs.tag }}
         run: |
           set -euo pipefail
+          tag=$GITHUB_SHA
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            [[ "$DRILL_TAG" == "rollback-drill-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" ]] || exit 1
+            tag=$DRILL_TAG
+          fi
           : "${AWS_ACCESS_KEY_ID:?Missing AWS_ACCESS_KEY_ID}" "${AWS_SECRET_ACCESS_KEY:?Missing AWS_SECRET_ACCESS_KEY}"
           account=$(aws sts get-caller-identity --query Account --output text 2>/dev/null) || {
             echo "::error::Could not identify the AWS account."
@@ -70,15 +114,19 @@ jobs:
           [[ "$account" =~ ^[0-9]{12}$ ]] || exit 1
           echo "::add-mask::$account"
           registry="$account.dkr.ecr.$AWS_REGION.amazonaws.com"
-          image="$registry/$REPOSITORY:$GITHUB_SHA"
+          image="$registry/$REPOSITORY:$tag"
 
           lookup_digest() {
             aws ecr describe-images --repository-name "$REPOSITORY" \
-              --image-ids "imageTag=$GITHUB_SHA" --query 'imageDetails[0].imageDigest' --output text
+              --image-ids "imageTag=$tag" --query 'imageDetails[0].imageDigest' --output text
           }
 
           # Only a missing tag permits a push. Access and service errors must fail closed.
           if digest=$(lookup_digest 2>&1); then
+            if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+              echo "::error::Drill tag already exists. Refusing to deploy an existing image."
+              exit 1
+            fi
             echo "Tag already exists. Skipping immutable push."
           elif [[ "$digest" == *"(ImageNotFoundException)"* ]]; then
             export DOCKER_CONFIG
@@ -89,7 +137,7 @@ jobs:
             }
             trap cleanup EXIT
             aws ecr get-login-password 2>/dev/null | docker login --username AWS --password-stdin "$registry"
-            docker tag "$REPOSITORY:$GITHUB_SHA" "$image"
+            docker tag "$REPOSITORY:$tag" "$image"
             pushed=$(docker push "$image" | awk '{for (i=1; i<NF; i++) if ($i=="digest:") print $(i+1)}')
             digest=$(lookup_digest 2>/dev/null) || {
               echo "::error::Could not verify the ECR image tag."
@@ -112,7 +160,9 @@ jobs:
 
   deploy-staging:
     needs: docker-build
-    if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.STAGING_DEPLOY_ENABLED == 'true'
+    if: >-
+      success() && github.ref == 'refs/heads/main' && vars.STAGING_DEPLOY_ENABLED == 'true' &&
+      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.rollback_drill == true))
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     concurrency:
@@ -161,8 +211,23 @@ jobs:
             if status=$(aws ssm get-command-invocation --command-id "$command_id" \
               --instance-id "$INSTANCE_ID" --query Status --output text 2>&1); then
               case "$status" in
-                Success) echo "Staging deployment succeeded."; exit 0 ;;
+                Success)
+                  if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+                    echo "::error::Drill candidate unexpectedly succeeded. Rollback was not demonstrated."
+                    exit 1
+                  fi
+                  echo "Staging deployment succeeded."; exit 0 ;;
                 Pending|InProgress|Delayed) ;;
+                Failed)
+                  # The deployment script reserves 42 for a fully verified rollback.
+                  code=$(aws ssm get-command-invocation --command-id "$command_id" \
+                    --instance-id "$INSTANCE_ID" --query ResponseCode --output text 2>/dev/null) || code=unknown
+                  if [[ "$code" == 42 ]]; then
+                    echo "::error::Staging deployment failed. Rollback to the last verified image succeeded."
+                  else
+                    echo "::error::Staging deployment failed. No verified rollback reported. Check SSM."
+                  fi
+                  exit 1 ;;
                 *) echo "::error::Staging command failed or was cancelled."; exit 1 ;;
               esac
             elif [[ "$status" != *"(InvocationDoesNotExist)"* ]]; then
