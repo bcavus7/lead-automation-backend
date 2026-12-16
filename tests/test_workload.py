@@ -92,7 +92,7 @@ class InterruptedCreate(BaseException):
 
 
 @pytest.fixture
-def providers(monkeypatch, http_stub, analysis):
+def providers(monkeypatch, http_stub, analysis, request):
     """Run the real SDK and clients with in-memory transports only."""
     monkeypatch.setenv("OPENAI_API_KEY", "synthetic-openai")
     monkeypatch.setenv("HUBSPOT_ACCESS_TOKEN", "synthetic-hubspot")
@@ -101,16 +101,16 @@ def providers(monkeypatch, http_stub, analysis):
     contacts = {}
     alerts = []
     lock = Lock()
-    overlap = Barrier(4, timeout=20)
+    overlap = Barrier(request.param, timeout=20)
 
     def model(request):
         body = json.loads(request.content)
         fields = json.loads(body["input"][0]["content"])
         with lock:
             calls["analysis"] += 1
-            first_wave = calls["analysis"] <= 4
+            first_wave = calls["analysis"] <= overlap.parties
         if first_wave:
-            overlap.wait()  # Prove four live processing claims actually overlap.
+            overlap.wait()  # The burst requires four simultaneous claims. The demo runs serially.
         data = analysis.model_dump()
         data["extracted_data"] = dict.fromkeys(data["extracted_data"])
         data["extracted_data"]["email"] = fields["email"]
@@ -118,6 +118,8 @@ def providers(monkeypatch, http_stub, analysis):
             data["urgency"] = "high"
         if fields["message"].startswith("Could"):
             data["confidence"] = 0.5
+        if fields["message"].startswith("Win"):
+            data.update(intent="spam", draft_reply="")
         return httpx2.Response(200, json={
             "id": "resp_demo", "object": "response", "created_at": 1700000000,
             "model": body["model"], "status": "completed", "error": None,
@@ -211,6 +213,7 @@ def resolve_review(client, db, winners):
     assert worker.claim_next_inquiry() is None
 
 
+@pytest.mark.parametrize("providers", [4], indirect=True)
 def test_concurrent_workload_and_recovery(db, monkeypatch, analysis, providers):
     with db.sessions.begin() as session:
         initialize(session.connection())
@@ -238,3 +241,85 @@ def test_concurrent_workload_and_recovery(db, monkeypatch, analysis, providers):
         resolve_review(client, db, winners)
         print(f"Four claim loops: 100 inquiries in {elapsed:.3f}s, {100 / elapsed:.2f} inquiries/s "
               "(mocked providers, one simulated interruption and accelerated recovery)")
+
+
+@pytest.mark.parametrize("providers", [1], indirect=True)
+def test_acceptance_demo(db, monkeypatch, providers, http_stub):
+    """Exercise each handoff scenario through the API, worker claims and real client code."""
+    monkeypatch.setenv("WEBHOOK_API_KEY", INTAKE_KEY)
+    monkeypatch.setenv("ADMIN_API_KEY", ADMIN_KEY)
+    headers = {"X-API-Key": INTAKE_KEY}
+    admin = {"X-Admin-API-Key": ADMIN_KEY}
+    calls, contacts, alerts = providers
+    with db.sessions.begin() as session:
+        initialize(session.connection())
+
+    def process_next(expected_id):
+        item, abandoned = worker.claim_next_inquiry()
+        assert item.id == expected_id and not abandoned
+        pipeline.process_inquiry(item)
+        return db.read(expected_id)
+
+    def submit(case, message):
+        body = {"source": "demo", "external_id": case,
+                "raw_payload": {"message": message, "email": f"{case}@example.com"}}
+        response = client.post(INTAKE, headers=headers, json=body)
+        assert response.status_code == 201 and response.json()["status"] == "pending"
+        return process_next(response.json()["id"])
+
+    with TestClient(main.app) as client:
+        normal = submit("normal", "I need help signing in.")
+        assert normal.status == "completed" and normal.intent == "support" and normal.draft_reply
+        assert normal.crm_id == contacts["normal@example.com"] and not alerts
+        print("Normal | completed, draft saved, CRM synced, no alert")
+
+        duplicate = client.post(INTAKE, headers=headers, json={
+            "source": "demo", "external_id": "normal", "raw_payload": {"message": "Replacement"},
+        })
+        assert duplicate.status_code == 200 and duplicate.json()["id"] == normal.id
+        assert duplicate.json()["raw_payload"] == normal.raw_payload
+        assert worker.claim_next_inquiry() is None
+        print("Duplicate | HTTP 200, original payload retained, no new claim")
+
+        urgent = submit("urgent", "Urgent: account locked.")
+        assert urgent.status == "completed" and urgent.crm_id == contacts["urgent@example.com"]
+        assert urgent.urgency_delivery == "sent" and alerts[-1].endswith("High urgency")
+        print("High urgency | completed, CRM synced, urgency alert sent")
+
+        review = submit("review", "Could you clarify this?")
+        assert review.status == "needs_review" and review.crm_id is None
+        assert review.review_delivery == "sent" and alerts[-1].endswith("Low confidence")
+        path = f"/admin/inquiries/{review.id}"
+        result = client.post(path + "/resolve", headers=admin, json={"reason": "Reviewed manually"})
+        assert result.status_code == 200 and db.read(review.id).status == "resolved"
+        assert client.get(path + "/actions", headers=admin).json()["items"] == [result.json()]
+        print("Human review | low confidence, no CRM, review alert sent, resolution recorded")
+
+        spam = submit("spam", "Win a free prize today!")
+        assert spam.status == "completed" and spam.intent == "spam" and spam.draft_reply == ""
+        assert spam.crm_id is None and len(alerts) == 2
+        print("Spam | completed, empty draft, no CRM or alert")
+
+        provider = http_stub.side_effect
+
+        def rate_limit_slack(request):
+            if request.url.host == "hooks.slack.com":
+                return httpx.Response(429)
+            return provider(request)
+
+        http_stub.side_effect = rate_limit_slack
+        pending = submit("retry", "Urgent: unable to access support.")
+        assert pending.status == "pending" and pending.urgency_delivery == "scheduled"
+        assert pending.crm_id == contacts["retry@example.com"] and pending.retry_count == 1
+        assert pending.next_retry_at and worker.claim_next_inquiry() is None
+        print("Temporary failure | Slack HTTP 429, CRM saved, retry scheduled")
+
+        http_stub.side_effect = provider
+        db.change(pending.id, next_retry_at=func.now())
+        recovered = process_next(pending.id)
+        assert recovered.status == "completed" and recovered.crm_id == pending.crm_id
+        assert recovered.urgency_delivery == "sent" and recovered.next_retry_at is None
+        assert recovered.last_error is None and len(alerts) == 3
+        assert calls == {"analysis": 5, "GET": 3, "POST": 3}
+        assert worker.claim_next_inquiry() is None
+        print("Recovery | completed, Slack succeeded, no repeated analysis or CRM sync")

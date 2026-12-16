@@ -169,7 +169,7 @@ All five operations return JSON and `Cache-Control: no-store`. Use positive inte
 
 Credential checks include the configured database URL and its decoded password, when present. The API rejects a new reason containing a recognized credential. Each history request checks stored reasons against current credentials, so a previously accepted reason can appear as `[redacted]` after rotation. Masking only changes the response copy. The stored reason, sanitized previous error and original inquiry remain unchanged.
 
-[Delivery states](operations.md#slack-and-review) distinguish urgency from review. An alert-only claim stays in `needs_review`. During that claim both mutations return `409`. Acting on an unclaimed scheduled review cancels that schedule. An uncertain urgency delivery blocks manual retry. Resolving a case never sends a notification.
+[Delivery states](operations.md#slack-and-review) distinguish urgency from review. An alert-only claim stays in `needs_review`. During that claim both mutations return `409`. Acting on an unclaimed scheduled review cancels that schedule. An uncertain urgency delivery blocks manual retry. Resolving a case never sends a notification. The [active review policy](architecture.md#business-rules) can block a retry even when the stored failure would otherwise qualify. See [manual recovery](operations.md#manual-recovery).
 
 Both lists return `{"items":[],"limit":25,"offset":0,"has_more":false}` for an empty first page. Use `limit` from 1 to 100 and a nonnegative `offset` up to 2147483647. Increase offset by limit while `has_more` is true. Concurrent changes can shift pages.
 

@@ -2,7 +2,9 @@
 
 Run from the repository root in Windows PowerShell. The suite uses a real local PostgreSQL database and mocked external services. Leave the API and worker stopped. No provider credentials are needed.
 
-The [CI workflow](../.github/workflows/ci.yml) runs the complete suite on pushes and pull requests with Python 3.13.5 and a fresh PostgreSQL 18 service on a GitHub-hosted Linux runner. The job supplies a disposable test login and the dynamically assigned port. No repository secrets or deployment steps are required.
+For a short walkthrough with a disposable database, see the [acceptance demonstration](acceptance.md#run-the-demonstration).
+
+The [CI workflow](../.github/workflows/ci.yml) is configured to run the complete suite on pushes and pull requests with Python 3.13.5 and a fresh PostgreSQL 18 service on a GitHub-hosted Linux runner. The job supplies a disposable test login and the dynamically assigned port. No repository secrets or deployment steps are required.
 
 ## Install the test dependencies
 
@@ -64,6 +66,8 @@ Choose one line to run an individual module. Replace `-q` with `-vv -x` to show 
 .\.venv\Scripts\python.exe -m pytest -q tests/test_slack.py
 .\.venv\Scripts\python.exe -m pytest -q tests/test_pipeline.py
 .\.venv\Scripts\python.exe -m pytest -q tests/test_worker.py
+.\.venv\Scripts\python.exe -m pytest -q tests/test_rules.py
+.\.venv\Scripts\python.exe -m pytest -q tests/test_workload.py
 ```
 
 ## Synthetic workload
@@ -73,7 +77,7 @@ Use the [dedicated PostgreSQL setup](#prepare-postgresql) above. Leave the API a
 ```powershell
 $sample = Get-Content .env.example | Where-Object { $_ -like 'DATABASE_URL=*' }
 $env:TEST_DATABASE_URL = ($sample -replace '^DATABASE_URL=', '') -replace '/lead_automation$', '/lead_automation_pytest'
-.\.venv\Scripts\python.exe -m pytest -q -s tests/test_workload.py
+.\.venv\Scripts\python.exe -m pytest -q -s tests/test_workload.py::test_concurrent_workload_and_recovery
 ```
 
 The [workload test](../tests/test_workload.py) compresses the upper end of 50–100 daily inquiries into one burst. Eight threads submit small support-form messages through FastAPI TestClient. Every fifth event is delivered twice. Times use a monotonic clock around each in-process POST, with nearest-rank percentiles over all 120 requests. Throughput includes dispatch and response handling. Setup and worker processing are timed separately from intake.
@@ -94,13 +98,13 @@ These are observations from one focused run. The test exercises the installed SD
 
 ## Current coverage
 
-The **630 collected cases** include parameterized examples. These counts describe tested behaviors and do not measure line coverage.
+The **631 collected cases** include parameterized examples. These counts describe tested behaviors and do not measure line coverage.
 
 | Module | Cases | Behaviors |
 | --- | ---: | --- |
 | [Administration](../tests/test_admin.py) | 104 | Separate keys, request safeguards, inspection, password masking, credential rotation, pagination, resolution, retry eligibility, safety checks, CRM and Slack recovery, history, rollback and competing operators |
 | [Monitoring](../tests/test_monitoring.py) | 16 | Admin access, empty and mixed queues, retries, leases, notification counts, schema incompatibility, sanitized failures and structured event logs |
-| [Workload](../tests/test_workload.py) | 3 | Concurrent intake and deduplication, concurrent claims and recovery, mocked provider delivery, human resolution, ambiguous JSON rejection |
+| [Workload](../tests/test_workload.py) | 4 | Acceptance demo, concurrent intake and deduplication, concurrent claims and recovery, mocked provider delivery, human resolution, ambiguous JSON rejection |
 | [Schema](../tests/test_schema.py) | 19 | Fresh, pre-lease, P3, P5 and P6 layouts, history and record preservation, unsupported versions, rollback, concurrent migration exclusion, schema isolation and action constraints |
 | [Delivery](../tests/test_delivery.py) | 53 | CRM reconciliation, Slack outcomes, checkpoint failures, lease recovery, operator races, independent alerts and legacy suppression, policy changes and saved checkpoints |
 | [Business rules](../tests/test_rules.py) | 32 | Immutable settings, invalid values, review precedence, urgency thresholds and CRM eligibility |
@@ -116,6 +120,6 @@ The **630 collected cases** include parameterized examples. These counts describ
 
 [tests/conftest.py](../tests/conftest.py) accepts `postgresql` or `postgresql+psycopg` URLs for `localhost`, `127.0.0.1` or `::1`, the exact database name above and no query parameters. It overrides `DATABASE_URL` inside Pytest before application imports. Database tests verify the engine URL and `current_database()` before creating a unique `pytest_<uuid>` schema for each test. Real commits allow multiple sessions to see the same rows. Teardown drops that schema. A hard interruption can leave a test schema behind.
 
-The fixtures select development, disable local file loading, remove model overrides and clear service credentials and both API keys. Configuration tests use temporary files and synthetic values to exercise both environments. API tests use synthetic keys and in-process requests. Fixtures block real HTTPX transports and restrict Python socket access while allowing PostgreSQL and local event-loop socket pairs. Integration tests use synthetic requests and mocked responses. Pipeline tests substitute service functions. Tests control retry times and lease conditions without waiting minutes.
+The fixtures select development, disable local file loading, remove model and business policy overrides and clear service credentials and both API keys. Configuration tests use temporary files and synthetic values to exercise both environments. API tests use synthetic keys and in-process requests. Fixtures block real HTTPX transports and restrict Python socket access while allowing PostgreSQL and local event-loop socket pairs. Integration tests use synthetic requests and mocked responses. Pipeline tests substitute service functions. Tests control retry times and lease conditions without waiting minutes.
 
 Migration tests scope raw SQL and ORM operations to disposable schemas. They verify saved statuses, history, checkpoints, version timestamps and rollback, and use separate sessions to exercise the migration lock. The [backup and restore rehearsal](recovery.md) is a separate operational check outside Pytest. The suite does not verify live provider permissions, model accuracy, real delivery, production load or arbitrary schema drift.

@@ -1,12 +1,19 @@
-# Lead Automation
+# Lead Automation Backend
 
-Lead Automation accepts inquiries through a FastAPI webhook and stores them in PostgreSQL. A separate worker classifies each inquiry with OpenAI, extracts contact details, prepares a draft reply, and applies rules for HubSpot contact updates and Slack alerts. The worker saves drafts in the database and never sends them to customers.
+This Python backend turns incoming inquiries into classified records, draft replies and alerts for operators. It supports a shared business policy per deployment. Teams can adjust routing without changing pipeline code. **Replies remain drafts and are never sent automatically.**
+
+[Run the synthetic demo](docs/acceptance.md#run-the-demonstration) · [Plan a client rollout](docs/client-onboarding.md) · [Review limitations](docs/limitations.md)
+
+## How it works
+
+1. **Intake.** FastAPI authenticates webhook requests and saves inquiries in PostgreSQL. A repeated source and external ID returns the existing record.
+2. **Analysis.** A separate worker leases eligible records, sends selected fields to OpenAI, and checks structured results, contact attribution and draft safety.
+3. **Routing.** [Business rules](docs/architecture.md#business-rules) determine human review, spam suppression, HubSpot contact synchronization and Slack notifications. PostgreSQL stores retries and delivery checkpoints.
+4. **Operations.** A private administrative API provides review, manual resolution, eligible retries, action history and queue monitoring.
 
 For reliable intake, put the customer's request in `raw_payload.message` and sender details in `raw_payload.contact`. The worker selects recognized fields for OpenAI and leaves the stored payload unchanged. [AI safety checks](docs/architecture.md#ai-input-and-output) can send a valid webhook submission to human review before any CRM update.
 
-Operators can enable a [private review API](docs/api.md#administrative-review) to inspect failures, resolve them manually or request an eligible retry. The service records every successful action. Generated replies still require human review.
-
-**Local development only.** The webhook requires a shared API key and can return stored customer data to any key holder. Keep the API on loopback. Starting the worker can send data to external services and incur charges. For an offline walkthrough, use the [test suite](docs/testing.md).
+**Safe evaluation.** The [demonstration](docs/acceptance.md) uses synthetic inquiries, real PostgreSQL transactions and mocked providers. The local setup below starts actual services. Keep development on loopback. Any webhook key holder can retrieve stored customer data by repeating identifiers. Running the worker can transfer data externally and incur charges.
 
 ## Prerequisites and stack
 
@@ -48,6 +55,7 @@ Edit the ignored `.env` locally. The [example](.env.example) matches a fresh Com
 | `HUBSPOT_ACCESS_TOKEN` | Looking up, creating and updating HubSpot contacts. Supply contact read and write access. |
 | `SLACK_WEBHOOK_URL` | HTTPS incoming webhook on `hooks.slack.com` or `hooks.slack-gov.com` with a path of the form `/services/<team>/<channel-or-bot>/<secret>`. Treat the whole URL as a secret. |
 | `TEST_DATABASE_URL` | Pytest only. Set it in the shell for the separate `lead_automation_pytest` database. |
+| `BUSINESS_*` | Optional [routing settings](docs/architecture.md#business-rules) for confidence, review intents, CRM eligibility and ordinary alert urgency. |
 
 #### Generate a webhook key
 
@@ -171,6 +179,8 @@ requirements-dev.txt            Runtime requirements plus Pytest
 
 ## Guides
 
+- [Acceptance and demo](docs/acceptance.md) gives reproducible scenarios and the evidence required before release.
+- [Client onboarding](docs/client-onboarding.md) covers requirements, policy choices, permissions, data handling and handoff.
 - [Container deployment](docs/deployment.md) covers the shared image, migration gate, HTTPS, shutdown and rollback.
 - [Architecture](docs/architecture.md) covers processing decisions, ownership and checkpoints.
 - [API](docs/api.md) includes a synthetic webhook request, responses and duplicate handling.

@@ -23,8 +23,8 @@ PostgreSQL holds both the queue and the processing results. The API and worker a
 | Confidence below `0.7` | Skip | Low confidence | `needs_review` |
 | Intent `unknown` | Skip | Unknown intent | `needs_review` |
 | Intent `spam` | Skip | None | `completed` |
-| High urgency | Sync if email is nonblank | High urgency | `completed` |
-| Everything else | Sync if email is nonblank | None | `completed` |
+| High urgency | Sync with a usable sender email | High urgency | `completed` |
+| Everything else | Sync with a usable sender email | None | `completed` |
 
 At exactly `0.7`, the remaining rules apply. Low-confidence spam goes to review. A high-urgency inquiry without an email still triggers Slack. The worker never sends a draft to the customer.
 

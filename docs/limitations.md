@@ -1,6 +1,6 @@
 # Limitations and open decisions
 
-This is a local development backend. The following gaps need decisions or additional work before deployment.
+The [offline acceptance checks](acceptance.md) cover reusable backend behavior. Each deployment still requires the following decisions and controls.
 
 ## Intake and data protection
 
@@ -45,7 +45,7 @@ Retry authorization depends on exact worker messages. New or legacy wording may 
 
 ## Decisions before deployment
 
-**Client rules.** Confirm the confidence threshold, spam precedence, urgency criteria, CRM overwrite policy and Slack destination. Define what qualifies as a high-value sale and how to route or escalate it. No client-specific high-value rule exists.
+**Client rules.** Agree on the [five policy settings](architecture.md#business-rules), contact overwrite behavior and Slack destination during [onboarding](client-onboarding.md). Review always precedes spam handling. The policy applies across the deployment and pending work uses current settings. No client-specific high-value rule exists.
 
 **Security and deployment.** Decide which senders may share access and whether signed requests are needed. Establish transport encryption, traffic controls, restricted database and provider privileges, secret management and rotation. Rehearse the [manual container release and rollback](deployment.md) on the target platform. The database credentials and volume in the development Compose file are for local use.
 
