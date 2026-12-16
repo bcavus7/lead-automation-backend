@@ -7,6 +7,7 @@ from sqlalchemy import func, update
 from sqlalchemy.exc import SQLAlchemyError
 
 from .ai_safety import prepare_input, validate_analysis
+from .config import get_settings
 from .crm import CRMError, upsert_contact
 from .database import SessionLocal
 from .events import log_event
@@ -15,6 +16,7 @@ from .failures import (
 )
 from .llm import InquiryAnalysisError, analyze_inquiry
 from .models import Inquiry, InquiryStatus
+from .rules import evaluate
 from .schemas import InquiryAnalysis
 from .slack import SlackError, send_notification
 
@@ -186,7 +188,10 @@ def _handle_failure(
 
 
 def _run(inquiry: Inquiry, abandoned: bool) -> None:
-    if inquiry.review_delivery in {"scheduled", "sending"}:
+    # Terminal alert retries and in-flight sends never restart ordinary processing.
+    if inquiry.review_delivery == "sending" or (
+        inquiry.review_delivery == "scheduled" and (inquiry.status == InquiryStatus.NEEDS_REVIEW or abandoned)
+    ):
         _resume_review(inquiry, abandoned)
         return
     if inquiry.urgency_delivery in {"sending", "uncertain"}:
@@ -208,27 +213,32 @@ def _run(inquiry: Inquiry, abandoned: bool) -> None:
             fields, _ = prepare_input(inquiry.raw_payload)
             validate_analysis(analysis, fields)
 
-        if analysis.confidence < 0.7 or analysis.intent == "unknown":
-            reason = "Low confidence" if analysis.confidence < 0.7 else "Unknown intent"
-            _review(inquiry, analysis, reason)
+        decision = evaluate(analysis, get_settings().business)
+        # A scheduled POST was definitively not delivered. Retire it if policy changed.
+        if inquiry.urgency_delivery == "scheduled" and not decision.urgency_reason:
+            _save_progress(inquiry, urgency_delivery="cancelled")
+        if decision.review_reason:
+            _review(inquiry, analysis, decision.review_reason)
             return
+        if inquiry.review_delivery == "scheduled":
+            _save_progress(inquiry, review_delivery="cancelled")
 
-        if analysis.intent != "spam":
+        if decision.sync_crm and not inquiry.crm_id:
             contact = analysis.extracted_data
-            if not inquiry.crm_id and contact.email and contact.email.strip():
-                _renew(inquiry)
-                crm_id = upsert_contact(contact, check_ownership=lambda: _renew(inquiry))
-                try:
-                    _save_progress(inquiry, crm_id=crm_id)
-                    log_event("crm_checkpoint_saved", inquiry.id)
-                except SQLAlchemyError:
-                    log_event("crm_checkpoint_failed", inquiry.id, level=logging.ERROR, database_error=True)
-                    # The next claim reads the checkpoint or reconciles by email.
-                    raise CRMError("Contact checkpoint unavailable.", retryable=True) from None
-            if analysis.urgency == "high" and inquiry.urgency_delivery != "sent" and not _legacy_alert(inquiry):
-                _send(inquiry, analysis, "High urgency", review=False)
-                _save_progress(inquiry, urgency_delivery="sent", slack_notified_at=func.clock_timestamp())
-                log_event("urgency_checkpoint_saved", inquiry.id)
+            _renew(inquiry)
+            crm_id = upsert_contact(contact, check_ownership=lambda: _renew(inquiry))
+            try:
+                _save_progress(inquiry, crm_id=crm_id)
+                log_event("crm_checkpoint_saved", inquiry.id)
+            except SQLAlchemyError:
+                log_event("crm_checkpoint_failed", inquiry.id, level=logging.ERROR, database_error=True)
+                # The next claim reads the checkpoint or reconciles by email.
+                raise CRMError("Contact checkpoint unavailable.", retryable=True) from None
+
+        if decision.urgency_reason and inquiry.urgency_delivery != "sent" and not _legacy_alert(inquiry):
+            _send(inquiry, analysis, decision.urgency_reason, review=False)
+            _save_progress(inquiry, urgency_delivery="sent", slack_notified_at=func.clock_timestamp())
+            log_event("urgency_checkpoint_saved", inquiry.id)
 
         _finish(inquiry, InquiryStatus.COMPLETED)
     except InquiryAnalysisError as error:

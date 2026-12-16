@@ -305,6 +305,103 @@ def test_operator_supersedes_queued_review_alert(db, services, operator, analysi
     services.analyze.assert_called_once()
 
 
+def test_policy_review_retries_even_with_ordinary_notifications_off(db, services, monkeypatch):
+    monkeypatch.setenv("BUSINESS_REVIEW_INTENTS", "support")
+    monkeypatch.setenv("BUSINESS_NOTIFICATION_MIN_URGENCY", "off")
+    services.slack.side_effect = [slack.SlackError("temporary", retryable=True), None]
+    id = db.add()
+    row = run(db, id)
+    assert row.status == "pending" and row.review_delivery == "scheduled" and row.retry_count == 1
+    db.change(id, next_retry_at=PAST)
+    row = run(db, id)
+    assert row.status == "needs_review" and row.review_delivery == "sent"
+    assert row.last_error == "Intent requires review"
+    assert services.slack.call_count == 2
+    assert services.slack.call_args.args[0].endswith(row.last_error)
+    services.analyze.assert_called_once()
+    services.crm.assert_not_called()
+    monkeypatch.setenv("BUSINESS_REVIEW_INTENTS", "unknown")
+    assert worker.claim_next_inquiry() is None
+
+
+def test_pending_review_uses_new_threshold(db, services, monkeypatch):
+    monkeypatch.setenv("BUSINESS_MIN_AI_CONFIDENCE", "0.95")
+    services.slack.side_effect = slack.SlackError("temporary", retryable=True)
+    id = db.add()
+    assert run(db, id).review_delivery == "scheduled"
+    db.change(id, next_retry_at=PAST)
+    monkeypatch.setenv("BUSINESS_MIN_AI_CONFIDENCE", "0.90")
+    row = run(db, id)
+    assert row.status == "completed" and row.review_delivery == "cancelled"
+    assert row.crm_id == "1234" and row.last_error is None
+    services.slack.assert_called_once()
+    services.analyze.assert_called_once()
+
+
+def test_disable_ordinary_alert_after_crm_checkpoint(db, services, analysis, monkeypatch):
+    analysis.urgency = "high"
+    services.slack.side_effect = slack.SlackError("temporary", retryable=True)
+    id = db.add()
+    assert run(db, id).urgency_delivery == "scheduled"
+    db.change(id, next_retry_at=PAST)
+    monkeypatch.setenv("BUSINESS_NOTIFICATION_MIN_URGENCY", "off")
+    row = run(db, id)
+    assert row.status == "completed" and row.urgency_delivery == "cancelled"
+    assert row.crm_id == "1234" and row.slack_notified_at is None
+    services.crm.assert_called_once()
+    services.slack.assert_called_once()
+    services.analyze.assert_called_once()
+
+
+@pytest.mark.parametrize("state", ["sent", "uncertain"])
+def test_policy_change_after_admin_retry_preserves_review_checkpoint(
+    db, services, operator, monkeypatch, state,
+):
+    services.crm.side_effect = crm.CRMError("private")
+    if state == "uncertain":
+        services.slack.side_effect = slack.SlackError("ambiguous", uncertain=True)
+    id = db.add()
+    first = run(db, id)
+    assert first.review_delivery == state
+    monkeypatch.setenv("BUSINESS_REVIEW_INTENTS", "support")
+    assert act(operator, id, "retry").status_code == 409
+    monkeypatch.setenv("BUSINESS_REVIEW_INTENTS", "unknown")
+    assert act(operator, id, "retry").status_code == 200
+    monkeypatch.setenv("BUSINESS_REVIEW_INTENTS", "support")
+    row = run(db, id)
+    assert row.status == "needs_review" and row.last_error == "Intent requires review"
+    assert row.review_delivery == state and row.slack_notified_at == first.slack_notified_at
+    services.analyze.assert_called_once()
+    services.crm.assert_called_once()
+    services.slack.assert_called_once()
+
+
+@pytest.mark.parametrize("state", ["sent", "sending", "uncertain"])
+def test_lower_urgency_threshold_never_replays_delivery(db, services, analysis, monkeypatch, state):
+    monkeypatch.setenv("BUSINESS_NOTIFICATION_MIN_URGENCY", "low")
+    id = db.add(**analysis.model_dump(), crm_id="saved", urgency_delivery=state,
+                slack_notified_at=PAST if state == "sent" else None)
+    row = run(db, id)
+    assert row.crm_id == "saved"
+    assert row.status == ("completed" if state == "sent" else "needs_review")
+    assert row.urgency_delivery == ("sent" if state == "sent" else "uncertain")
+    services.analyze.assert_not_called()
+    services.crm.assert_not_called()
+    services.slack.assert_not_called()
+
+
+def test_permissive_policy_cannot_bypass_saved_contact_safety(db, services, analysis, monkeypatch):
+    monkeypatch.setenv("BUSINESS_MIN_AI_CONFIDENCE", "0")
+    monkeypatch.setenv("BUSINESS_NOTIFICATION_MIN_URGENCY", "off")
+    analysis.extracted_data.email = "other@example.com"
+    row = run(db, db.add(**analysis.model_dump()))
+    assert row.status == "needs_review" and row.review_delivery == "sent"
+    assert row.last_error == "Inquiry analysis failed (unverified_contact)."
+    services.slack.assert_called_once()
+    services.analyze.assert_not_called()
+    services.crm.assert_not_called()
+
+
 @pytest.mark.parametrize("review_first", [True, False])
 def test_independent_alerts_across_admin_retry(db, services, analysis, operator, review_first):
     analysis.urgency = "high"

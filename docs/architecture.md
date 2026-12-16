@@ -16,6 +16,8 @@ PostgreSQL holds both the queue and the processing results. The API and worker a
 
 ## Business rules
 
+[Configuration](../app/config.py) validates an immutable policy. The [rules](../app/rules.py) evaluate safety-checked analysis without making requests or writing to the database. The pipeline applies the decision subject to ownership and delivery checkpoints. The table below shows the default behavior.
+
 | First matching condition | HubSpot | Slack reason | Status after successful actions |
 | --- | --- | --- | --- |
 | Confidence below `0.7` | Skip | Low confidence | `needs_review` |
@@ -25,6 +27,16 @@ PostgreSQL holds both the queue and the processing results. The API and worker a
 | Everything else | Sync if email is nonblank | None | `completed` |
 
 At exactly `0.7`, the remaining rules apply. Low-confidence spam goes to review. A high-urgency inquiry without an email still triggers Slack. The worker never sends a draft to the customer.
+
+| Variable | Default | Accepted values and effect |
+| --- | --- | --- |
+| `BUSINESS_MIN_AI_CONFIDENCE` | `0.70` | Finite number from 0 through 1. Lower scores require review. Even zero leaves AI safety checks in force. |
+| `BUSINESS_REVIEW_INTENTS` | `unknown` | Any recognized intents, including spam. Unknown always requires review even if omitted. Additional matches use the reason `Intent requires review`. |
+| `BUSINESS_CRM_ENABLED` | `true` | Only `true` or `false`. Disabling skips CRM calls. |
+| `BUSINESS_CRM_INTENTS` | `sales,support,billing,general` | A subset of these four intents. CRM also requires a usable sender email that passed attribution checks. |
+| `BUSINESS_NOTIFICATION_MIN_URGENCY` | `high` | `low`, `medium`, `high` (inclusive) or `off`. Ordinary alerts report actual urgency. Review alerts are independent. |
+
+Use lowercase, nonempty comma-separated lists without duplicate or empty entries. Spaces around entries are ignored. Review takes precedence over spam suppression and CRM eligibility. Otherwise spam skips both deliveries. For remaining inquiries, CRM and ordinary notifications are independent. Configuration errors identify the setting and block startup. Model confidence is self-reported.
 
 ## AI input and output
 
@@ -87,4 +99,4 @@ Workers order eligible rows by `created_at` then `id`. PostgreSQL `FOR UPDATE SK
 
 The worker renews the lease every 60 seconds and checks ownership before external calls, including each HubSpot request. Each progress write requires the claimed status (`processing` or `needs_review`), the matching token and an unexpired lease. A stale worker stops when that check fails.
 
-On resumption, validated analysis avoids another model call and `crm_id` skips HubSpot. A failed local contact checkpoint can lead to another lookup and update. A durable `sending` marker surviving lease expiry becomes `uncertain` without another Slack request. A scheduled review resumes only its alert, using a controlled reason and saved classification metadata. No transaction spans a provider call. See [delivery risks](limitations.md#delivery-and-recovery).
+On resumption, validated analysis avoids another model call and `crm_id` skips HubSpot. A failed local contact checkpoint can lead to another lookup and update. A durable `sending` marker surviving lease expiry becomes `uncertain` without another Slack request. A scheduled terminal review resumes only its alert, using a controlled reason and saved classification metadata. No transaction spans a provider call. See [delivery risks](limitations.md#delivery-and-recovery).

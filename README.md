@@ -123,6 +123,10 @@ Supply printable ASCII integration tokens without embedded spaces. The model nam
 
 Keep FastAPI lifespan enabled for API startup checks. The worker validates before polling. Configuration errors name the affected variable without showing the value. These checks run offline and cannot establish connectivity or verify permissions. See [operations](docs/operations.md#configuration-and-rotation) and [remaining deployment requirements](docs/limitations.md).
 
+### Business policy
+
+Use the same [business settings](docs/architecture.md#business-rules) for the API and all workers. Defaults in [.env.example](.env.example) preserve the original routing. Follow the [policy change procedure](docs/operations.md#changing-business-policy) before changing how pending inquiries are handled.
+
 ### Database URL options
 
 Both environments accept `postgresql+psycopg://` and `postgresql://` with a host and database name. Both use psycopg. Put percent-encoded credentials in the URL authority before the host. The local Compose URL needs no query parameters.
@@ -144,6 +148,7 @@ app/
   admin.py                      Review queue, inspection, recovery and history
   monitoring.py, events.py      Read-only operational metrics and sanitized JSON events
   config.py                     Environment selection, settings and startup validation
+  rules.py                      Deterministic review, CRM and notification decisions
   webhook.py                    Authentication, request limits and safe validation errors
   database.py, models.py        Database sessions, inquiries and action history
   init_db.py                    Explicit migrations and schema version tracking
@@ -153,7 +158,7 @@ app/
   failures.py                   Controlled worker and operator failure reasons
   llm.py, crm.py, slack.py      External service clients
   integrations.py               Shared integration errors and logging safeguards
-tests/                          Pytest fixtures and twelve test modules
+tests/                          Pytest fixtures and thirteen test modules
 docs/                           Developer and operator guides
 docker-compose.yml              Local PostgreSQL service
 Dockerfile, .dockerignore       Shared runtime image and build context rules

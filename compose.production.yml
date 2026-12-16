@@ -10,6 +10,13 @@ x-common-env: &common-env
   APP_ENV: production
   DATABASE_URL: ${DATABASE_URL:?Set the external PostgreSQL URL}
 
+x-policy: &policy
+  BUSINESS_MIN_AI_CONFIDENCE: "${BUSINESS_MIN_AI_CONFIDENCE-0.70}"
+  BUSINESS_NOTIFICATION_MIN_URGENCY: "${BUSINESS_NOTIFICATION_MIN_URGENCY-high}"
+  BUSINESS_CRM_ENABLED: "${BUSINESS_CRM_ENABLED-true}"
+  BUSINESS_CRM_INTENTS: "${BUSINESS_CRM_INTENTS-sales,support,billing,general}"
+  BUSINESS_REVIEW_INTENTS: "${BUSINESS_REVIEW_INTENTS-unknown}"
+
 services:
   migrate:
     <<: *runtime
@@ -23,7 +30,7 @@ services:
       migrate:
         condition: service_completed_successfully
     environment:
-      <<: *common-env
+      <<: [*common-env, *policy]
       WEBHOOK_API_KEY: ${WEBHOOK_API_KEY:?Set the webhook key}
       ADMIN_API_KEY: ${ADMIN_API_KEY:-}
     ports:
@@ -43,7 +50,7 @@ services:
       migrate:
         condition: service_completed_successfully
     environment:
-      <<: *common-env
+      <<: [*common-env, *policy]
       OPENAI_API_KEY: ${OPENAI_API_KEY:?Set the OpenAI key}
       OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4.1-mini}
       HUBSPOT_ACCESS_TOKEN: ${HUBSPOT_ACCESS_TOKEN:?Set the HubSpot token}

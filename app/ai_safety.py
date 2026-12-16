@@ -245,6 +245,18 @@ def _sender_claim(field: str, value: str, messages: list[str], *, explicit: bool
             and bool(re.match(re.escape(value) + r"(?=$|[,.!?\n;])", claims[0])))
 
 
+def usable_email(value: str | None) -> bool:
+    if not value or not value.isprintable() or len(value) > 254:
+        return False
+    value = value.strip().lower()
+    local, _, domain = value.partition("@")
+    suffix = domain.split(".")[-1]
+    return bool(_EMAIL.fullmatch(value) and not local.startswith(".") and not local.endswith(".")
+                and ".." not in local and "_" not in domain and len(suffix) >= 2 and suffix.isalpha()
+                and all(len(label) <= 63 and not label.startswith("-") and not label.endswith("-")
+                        for label in domain.split(".")))
+
+
 def _supported_contact(field: str, value: str | None, fields: dict[str, str]) -> bool:
     explicit = fields.get(field)
     if field == "name" and not explicit:
@@ -260,14 +272,8 @@ def _supported_contact(field: str, value: str | None, fields: dict[str, str]) ->
         return False
     value = value.strip().lower()
 
-    if field == "email":
-        local, _, domain = value.partition("@")
-        suffix = domain.split(".")[-1]
-        if (not _EMAIL.fullmatch(value) or local.startswith(".") or local.endswith(".")
-                or ".." in local or "_" in domain or len(suffix) < 2 or not suffix.isalpha()
-                or any(len(label) > 63 or label.startswith("-") or label.endswith("-")
-                       for label in domain.split("."))):
-            return False
+    if field == "email" and not usable_email(value):
+        return False
     if field == "phone":
         digits = re.sub(r"\D", "", value)
         if not re.fullmatch(r"\+?[\d ().-]+", value) or not 7 <= len(digits) <= 15 or len(set(digits)) == 1:

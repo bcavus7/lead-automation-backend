@@ -24,6 +24,8 @@ Inject the [production settings](../README.md#production-configuration) into the
 
 ## Migrate and start
 
+The Compose example passes all five [business settings](architecture.md#business-rules) to both API and worker. Recreate both services for [policy changes](operations.md#changing-business-policy). The example and production worker still require a HubSpot token when CRM delivery is disabled.
+
 First validate with `docker compose @compose config --quiet`. Stop on any error. For an existing installation drain traffic and follow the shutdown steps below. Verify a restorable [backup](recovery.md) of the actual target before changing it. The local backup examples require adaptation for external PostgreSQL.
 
 ```powershell

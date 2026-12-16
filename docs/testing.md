@@ -94,7 +94,7 @@ These are observations from one focused run. The test exercises the installed SD
 
 ## Current coverage
 
-The **589 collected cases** include parameterized examples. These counts describe tested behaviors and do not measure line coverage.
+The **630 collected cases** include parameterized examples. These counts describe tested behaviors and do not measure line coverage.
 
 | Module | Cases | Behaviors |
 | --- | ---: | --- |
@@ -102,7 +102,8 @@ The **589 collected cases** include parameterized examples. These counts describ
 | [Monitoring](../tests/test_monitoring.py) | 16 | Admin access, empty and mixed queues, retries, leases, notification counts, schema incompatibility, sanitized failures and structured event logs |
 | [Workload](../tests/test_workload.py) | 3 | Concurrent intake and deduplication, concurrent claims and recovery, mocked provider delivery, human resolution, ambiguous JSON rejection |
 | [Schema](../tests/test_schema.py) | 19 | Fresh, pre-lease, P3, P5 and P6 layouts, history and record preservation, unsupported versions, rollback, concurrent migration exclusion, schema isolation and action constraints |
-| [Delivery](../tests/test_delivery.py) | 44 | CRM reconciliation, Slack outcomes, checkpoint failures, lease recovery, operator races, independent alerts and legacy suppression |
+| [Delivery](../tests/test_delivery.py) | 53 | CRM reconciliation, Slack outcomes, checkpoint failures, lease recovery, operator races, independent alerts and legacy suppression, policy changes and saved checkpoints |
+| [Business rules](../tests/test_rules.py) | 32 | Immutable settings, invalid values, review precedence, urgency thresholds and CRM eligibility |
 | [API](../tests/test_api.py) | 62 | Public health checks, key enforcement, streamed byte limits, media types, identifier bounds, legacy response compatibility, sanitized errors, persistence, duplicate races and rollback |
 | [Configuration](../tests/test_config.py) | 72 | Environment selection, development defaults, process precedence, role checks, database TLS options, rejected connection overrides and secret redaction |
 | [OpenAI](../tests/test_llm.py) | 175 | SDK parsing, prompt separation, normalized fields, sensitive content, byte and token limits, conflicting sender claims, neutral questions, implied benefits, short-name greetings, refusals and error classification |

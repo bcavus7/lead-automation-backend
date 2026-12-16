@@ -26,7 +26,7 @@ REANALYZE = with_alerts(REANALYSIS_ERRORS)
 RETRYABLE = with_alerts({CRM, CRM + EXHAUSTED, PROVIDER + EXHAUSTED}) | {SLACK, SLACK + EXHAUSTED}
 LEASE = "Processing lease expired."
 UNCERTAIN = "Slack delivery uncertain."
-DECISIONS = {"Low confidence", "Unknown intent"}
+DECISIONS = {"Low confidence", "Unknown intent", "Intent requires review"}
 KNOWN_ERRORS = (
     {UNCERTAIN, "Internal processing failure."}
     | with_alerts(DECISIONS | {reason + EXHAUSTED for reason in DECISIONS})

@@ -1,3 +1,4 @@
+import math
 import os
 import re
 from dataclasses import dataclass, field
@@ -20,6 +21,44 @@ SSL_MODES = frozenset({"disable", "allow", "prefer", "require", "verify-ca", "ve
 
 class ConfigError(RuntimeError):
     """Configuration errors identify the setting without including its value."""
+
+
+CRM_INTENTS = frozenset({"sales", "support", "billing", "general"})
+URGENCIES = ("low", "medium", "high")
+
+
+@dataclass(frozen=True, slots=True)
+class BusinessSettings:
+    min_ai_confidence: float = 0.70
+    notification_min_urgency: str = "high"
+    crm_enabled: bool = True
+    crm_intents: frozenset[str] = CRM_INTENTS
+    review_intents: frozenset[str] = frozenset({"unknown"})
+
+    def __post_init__(self) -> None:
+        if (type(self.min_ai_confidence) not in (int, float)
+                or not math.isfinite(self.min_ai_confidence) or not 0 <= self.min_ai_confidence <= 1):
+            raise ConfigError("BUSINESS_MIN_AI_CONFIDENCE is invalid.")
+        if self.notification_min_urgency not in (*URGENCIES, "off"):
+            raise ConfigError("BUSINESS_NOTIFICATION_MIN_URGENCY is invalid.")
+        if type(self.crm_enabled) is not bool:
+            raise ConfigError("BUSINESS_CRM_ENABLED is invalid.")
+        if (not isinstance(self.crm_intents, frozenset) or not self.crm_intents
+                or not self.crm_intents <= CRM_INTENTS):
+            raise ConfigError("BUSINESS_CRM_INTENTS is invalid.")
+        if (not isinstance(self.review_intents, frozenset) or "unknown" not in self.review_intents
+                or not self.review_intents <= CRM_INTENTS | {"spam", "unknown"}):
+            raise ConfigError("BUSINESS_REVIEW_INTENTS is invalid.")
+
+
+DEFAULT_BUSINESS = BusinessSettings()
+
+
+def _intents(name: str, raw: str) -> frozenset[str]:
+    items = [item.strip() for item in raw.split(",")]
+    if "" in items or len(set(items)) != len(items):
+        raise ConfigError(f"{name} is invalid.")
+    return frozenset(items)
 
 
 @lru_cache(maxsize=1)
@@ -60,6 +99,7 @@ class Settings:
     openai_model: str = field(repr=False)
     hubspot_access_token: SecretStr
     slack_webhook_url: SecretStr
+    business: BusinessSettings
 
     def database(self) -> URL:
         raw = self.database_url.get_secret_value()
@@ -144,8 +184,17 @@ def get_settings() -> Settings:
     if "APP_ENV" not in os.environ and defaults.get("APP_ENV", "development") != "development":
         raise ConfigError("Set APP_ENV in the process environment to select production.")
 
-    def value(name: str) -> str:
-        return os.environ.get(name, defaults.get(name) or "")
+    def value(name: str, fallback: str = "") -> str:
+        return os.environ.get(name, defaults.get(name, fallback) or "")
+
+    policy = DEFAULT_BUSINESS
+    try:
+        confidence = float(value("BUSINESS_MIN_AI_CONFIDENCE", str(policy.min_ai_confidence)))
+    except ValueError:
+        raise ConfigError("BUSINESS_MIN_AI_CONFIDENCE is invalid.") from None
+    enabled = value("BUSINESS_CRM_ENABLED", str(policy.crm_enabled).lower())
+    if enabled not in ("true", "false"):
+        raise ConfigError("BUSINESS_CRM_ENABLED is invalid.")
 
     return Settings(
         environment=environment,
@@ -156,4 +205,15 @@ def get_settings() -> Settings:
         openai_model=value("OPENAI_MODEL").strip() or DEFAULT_MODEL,
         hubspot_access_token=SecretStr(value("HUBSPOT_ACCESS_TOKEN").strip()),
         slack_webhook_url=SecretStr(value("SLACK_WEBHOOK_URL").strip()),
+        business=BusinessSettings(
+            min_ai_confidence=confidence,
+            notification_min_urgency=value("BUSINESS_NOTIFICATION_MIN_URGENCY", policy.notification_min_urgency),
+            crm_enabled=enabled == "true",
+            crm_intents=_intents(
+                "BUSINESS_CRM_INTENTS", value("BUSINESS_CRM_INTENTS", ",".join(policy.crm_intents))
+            ),
+            review_intents=_intents(
+                "BUSINESS_REVIEW_INTENTS", value("BUSINESS_REVIEW_INTENTS", "unknown")
+            ) | {"unknown"},
+        ),
     )

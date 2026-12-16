@@ -1,5 +1,13 @@
 # Operations
 
+## Changing business policy
+
+1. Review [the five variables](architecture.md#business-rules) against synthetic examples. Inspect the pending backlog, scheduled retries and uncertain deliveries before lowering thresholds or enabling new CRM intents.
+2. Drain intake and administrative changes. Stop all workers gracefully and wait for current attempts to finish. Update the same settings on the API and every worker. Restart both roles or recreate their containers. Avoid editing a development file during processing.
+3. Verify startup, monitor review volume and delivery failures, then restore traffic. To revert, repeat these steps with the previous settings.
+
+There is one deployment-wide policy with no per-inquiry policy history. Due pending work, including approved retries, uses current rules. A scheduled alert can be cancelled if no longer applicable. Completed CRM checkpoints, sent and uncertain alerts and untyped legacy timestamps retain their existing protection. Review and urgency are distinct alert types. A policy change cannot undo deliveries or reopen terminal records. Terminal review notification retries remain alert-only.
+
 ## Start and stop
 
 For containers, follow the [deployment guide](deployment.md). The worker handles SIGTERM like Ctrl+C and stops polling after its current attempt.
@@ -96,9 +104,9 @@ Read both delivery states in the protected detail response. `null` means no type
 | `scheduled` | Connection establishment failed, the connection pool timed out or Slack returned 429. Wait for the due time. |
 | `uncertain` | A read/write failure, ambiguous transport error, HTTP 408 or 5xx, unexpected success body or interrupted checkpoint may conceal delivery. Check the channel by inquiry ID and reason. No automatic resend. |
 | `failed` / `exhausted` | Permanent rejection or no retries left. Check webhook configuration, permissions and channel availability. Handle missed review notices privately. |
-| `cancelled` | Manual resolution cancelled queued review work. |
+| `cancelled` | Manual resolution cancelled queued review work or a scheduled alert no longer matched policy. |
 
-Low-confidence and unknown-intent decisions retain the ordinary pending schedule for transient failures. The next claim retries only their alert. High-urgency failures use the ordinary budget and resume from checkpoints. An uncertain urgency alert enters `needs_review` with `Slack delivery uncertain.` and cannot be retried via the API.
+Business review and ordinary urgency notifications use the pending schedule for safe transient failures. The next ordinary claim rechecks saved analysis and applies the active policy. An uncertain urgency alert enters `needs_review` with `Slack delivery uncertain.` and cannot be retried via the API.
 
 For terminal AI, CRM or exhausted lease failures, the inquiry remains in `needs_review`. A failed alert retains the original reason with ` Review notification failed.` appended. Safe failures get up to three separate retries after 30, 60 and 120 seconds. Check `review_retry_count` and `review_next_retry_at`. Expiry before dispatch consumes a retry. Success removes only the alert suffix. No alert recovery calls AI or CRM. Keep monitoring the queue even when Slack is unavailable.
 
@@ -129,7 +137,7 @@ Confirm the current status, failure, prior actions and delivery checkpoints. Onl
 | `CRM sync failed.` or `Slack notification failed.` | Retry with saved results, with or without the exact suffix ` Retry limit reached.`. |
 | `Inquiry analysis failed (invalid_model_response).`, `Inquiry analysis failed (unsafe_draft).` or `Inquiry analysis failed (unverified_contact).` | Clear intent, urgency, confidence, extracted data and draft together. The worker must analyze again. |
 
-The exact final suffix ` Review notification failed.` is accepted for analysis and CRM failures above, including after exhaustion. A Slack failure has no second review alert. Low confidence (below 0.7) or unknown intent blocks retry even when a delivery failure masks the review decision. Sensitive, injection-suspect, oversized and ambiguous inputs, expired leases, internal failures, missing reasons and all other strings are ineligible. A saved CRM ID prevents reanalysis, including when the stored analysis is incomplete or malformed.
+The exact final suffix ` Review notification failed.` is accepted for analysis and CRM failures above, including after exhaustion. A Slack failure has no second review alert. A review decision under the current confidence or intent policy blocks retry even when a delivery failure masks the review decision. Sensitive, injection-suspect, oversized and ambiguous inputs, expired leases, internal failures, missing reasons and all other strings are ineligible. A saved CRM ID prevents reanalysis, including when the stored analysis is incomplete or malformed.
 
 To close a case manually, use an accurate nonconfidential reason.
 

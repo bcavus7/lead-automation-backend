@@ -17,6 +17,7 @@ from .events import log_event
 from .failures import REANALYZE, RETRYABLE, safe_error
 from .models import Inquiry, InquiryAction, InquiryStatus
 from .monitoring import monitoring
+from .rules import review_reason
 from .schemas import InquiryAnalysis, InquiryRead
 from .webhook import ProtectedRoute
 
@@ -207,8 +208,7 @@ def schedule_retry(inquiry: Inquiry) -> None:
     if (
         (not reanalyze and reason not in RETRYABLE)
         or inquiry.urgency_delivery in {"sending", "uncertain"}
-        or inquiry.intent == "unknown"
-        or (inquiry.confidence is not None and inquiry.confidence < 0.7)
+        or review_reason(inquiry.intent, inquiry.confidence, get_settings().business)
         or (reanalyze and inquiry.crm_id is not None)
     ):
         raise HTTPException(409, "Inquiry is not eligible for retry")
