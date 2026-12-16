@@ -84,7 +84,7 @@ Repeat the readiness check until it reports `accepting connections`. [Compose](d
 .\.venv\Scripts\python.exe -m app.init_db
 ```
 
-Run this explicitly for fresh installations and upgrades. Back up the intended database and stop all APIs and workers first. The repeatable initializer adds missing reliability columns and indexes, enables `resolved` and creates `inquiry_actions` and the P6 delivery columns. Upgrade both processes together before restarting. Older Slack timestamps remain unclassified. Read [notification recovery](docs/operations.md#slack-and-review) before retrying. See [upgrade details](docs/operations.md#schema-upgrades).
+Run this explicitly for fresh installations and upgrades. Before upgrading, stop all API and worker processes and [back up and verify the database](docs/recovery.md). The initializer upgrades supported legacy layouts and records schema version 1 in `schema_migrations`. Startup never runs migrations. Check [upgrade requirements](docs/operations.md#schema-upgrades) before restarting matching API and worker versions.
 
 ### 4. Run the API and worker
 
@@ -145,7 +145,7 @@ app/
   config.py                     Environment selection, settings and startup validation
   webhook.py                    Authentication, request limits and safe validation errors
   database.py, models.py        Database sessions, inquiries and action history
-  init_db.py                    Explicit schema setup and upgrades
+  init_db.py                    Explicit migrations and schema version tracking
   schemas.py                    Request, response and analysis validation
   ai_safety.py                  Model input selection, contact evidence and draft checks
   worker.py, pipeline.py        Claiming, processing and recovery
@@ -165,5 +165,6 @@ requirements-dev.txt            Runtime requirements plus Pytest
 - [Architecture](docs/architecture.md) covers processing decisions, ownership and checkpoints.
 - [API](docs/api.md) includes a synthetic webhook request, responses and duplicate handling.
 - [Operations](docs/operations.md) covers service control, queue inspection, recovery and troubleshooting.
+- [Backup and recovery](docs/recovery.md) includes PowerShell commands for a custom PostgreSQL archive and a separate verification database.
 - [Testing](docs/testing.md) explains database isolation and the test commands.
 - [Limitations](docs/limitations.md) lists deployment gaps and decisions to confirm with clients.

@@ -65,12 +65,12 @@ Choose one line to run an individual module. Replace `-q` with `-vv -x` to show 
 
 ## Current coverage
 
-The **556 collected cases** include parameterized examples. These counts describe tested behaviors and do not measure line coverage.
+The **568 collected cases** include parameterized examples. These counts describe tested behaviors and do not measure line coverage.
 
 | Module | Cases | Behaviors |
 | --- | ---: | --- |
 | [Administration](../tests/test_admin.py) | 104 | Separate keys, request safeguards, inspection, password masking, credential rotation, pagination, resolution, retry eligibility, safety checks, CRM and Slack recovery, history, rollback and competing operators |
-| [Schema](../tests/test_schema.py) | 7 | Fresh setup, repeatable P3 and P5 upgrades, record preservation, foreign key, index, status and action transition constraints |
+| [Schema](../tests/test_schema.py) | 19 | Fresh, pre-lease, P3, P5 and P6 layouts, history and record preservation, unsupported versions, rollback, concurrent migration exclusion, schema isolation and action constraints |
 | [Delivery](../tests/test_delivery.py) | 44 | CRM reconciliation, Slack outcomes, checkpoint failures, lease recovery, operator races, independent alerts and legacy suppression |
 | [API](../tests/test_api.py) | 62 | Public health checks, key enforcement, streamed byte limits, media types, identifier bounds, legacy response compatibility, sanitized errors, persistence, duplicate races and rollback |
 | [Configuration](../tests/test_config.py) | 72 | Environment selection, development defaults, process precedence, role checks, database TLS options, rejected connection overrides and secret redaction |
@@ -86,4 +86,4 @@ The **556 collected cases** include parameterized examples. These counts describ
 
 The fixtures select development, disable local file loading, remove model overrides and clear service credentials and both API keys. Configuration tests use temporary files and synthetic values to exercise both environments. API tests use synthetic keys and in-process requests. Fixtures block real HTTPX transports and restrict Python socket access while allowing PostgreSQL and local event-loop socket pairs. Integration tests use synthetic requests and mocked responses. Pipeline tests substitute service functions. Tests control retry times and lease conditions without waiting minutes.
 
-Upgrade tests use a transaction-local search path restricted to a disposable schema in the test database. They check old rows before and after initialization and repeat the command with a resolved inquiry and action history. The suite does not verify live provider permissions, model accuracy, real delivery, production load or arbitrary schema drift. If setup fails, check the shell variable, loopback address, database name, port and role permissions before rerunning.
+Migration tests scope raw SQL and ORM operations to disposable schemas. They verify saved statuses, history, checkpoints, version timestamps and rollback, and use separate sessions to exercise the migration lock. The [backup and restore rehearsal](recovery.md) is a separate operational check outside Pytest. The suite does not verify live provider permissions, model accuracy, real delivery, production load or arbitrary schema drift.

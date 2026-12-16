@@ -41,7 +41,7 @@ Retry authorization depends on exact worker messages. New or legacy wording may 
 - Production mode requires explicit `APP_ENV=production` injection. The deployment platform must handle secret storage, delivery and rotation. Restart processes after changes, especially when switching database URLs.
 - [Configuration validation](../README.md#production-configuration) checks syntax and required values offline. Credentials can still be expired or lack permissions. Development defers integration checks until use. Health checks cannot confirm provider access, worker progress or schema compatibility. [Testing](testing.md) disables local file loading and requires a separate test database URL.
 - The Compose database settings are defined in YAML independently of the application URL. Editing `.env` does not change credentials in an initialized PostgreSQL volume.
-- The [explicit schema upgrade](operations.md#schema-upgrades) handles missing tables, reliability columns the P3 status constraint and P6 delivery fields. It has no migration history, downgrade path or general repair for incorrect column types and constraints.
+- [Explicit migrations](operations.md#schema-upgrades) track ordered versions and check known project layouts. They do not audit every default, index, constraint or permission, repair arbitrary drift or support in-place downgrades. The advisory lock coordinates cooperating initializers. Stop application writers and other DDL separately.
 
 ## Decisions before deployment
 
@@ -49,4 +49,4 @@ Retry authorization depends on exact worker messages. New or legacy wording may 
 
 **Security and deployment.** Decide which senders may share access and whether signed requests are needed. Establish transport encryption, traffic controls, restricted database and provider privileges, secret management and rotation. Define a deployment process for both Python processes, including supervision, graceful shutdown, schema changes and rollback. The sample Compose credentials and volume are for local use.
 
-**Operations.** Define monitoring for queue age, retry volume, expired leases, review backlog, failed notifications and provider costs. Assign alert ownership, protect logs, schedule backups and rehearse restores. The repository provides no automated production monitoring or recovery runbook for these tasks.
+**Operations.** Define monitoring for queue age, retry volume, expired leases, review backlog, failed notifications and provider costs. Assign alert ownership, protect logs, schedule backups and rehearse restores. The [recovery procedure](recovery.md) is manual. Scheduling, secure off-host storage, monitoring and point-in-time recovery remain deployment responsibilities.

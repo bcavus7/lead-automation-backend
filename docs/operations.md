@@ -16,19 +16,25 @@ The named volume retains the data. Use `docker compose up -d db` to start it aga
 
 ## Schema upgrades
 
-Stop application processes and back up the target database before upgrading. Confirm the effective `DATABASE_URL` targets the intended database. With PostgreSQL running, use the same command as for a fresh installation.
+Stop every API and worker, pause other writers and [create and verify a backup](recovery.md). Confirm the effective `DATABASE_URL`, target schema and application version without printing credentials. Use the same command for a fresh installation. The Compose inspection commands below target the local development database.
 
 ```powershell
 .\.venv\Scripts\python.exe -m app.init_db
+if ($LASTEXITCODE -ne 0) { throw 'Migration failed. Keep services stopped.' }
+docker compose exec -T db psql -U lead_automation -d lead_automation -c "SELECT version, applied_at FROM schema_migrations ORDER BY version;"
 docker compose exec -T db psql -U lead_automation -d lead_automation -c "\d inquiries"
 docker compose exec -T db psql -U lead_automation -d lead_automation -c "\d inquiry_actions"
 ```
 
-[app/init_db.py](../app/init_db.py) runs SQLAlchemy `create_all` and explicit conditional DDL in a transaction. Check for nullable `processing_token UUID`, `lease_expires_at TIMESTAMPTZ` and `slack_notified_at TIMESTAMPTZ`, plus the unique `ix_inquiries_processing_token` index. The command can be repeated. Startup does not upgrade the schema. Old `processing` rows with no lease become eligible for recovery when workers restart.
+[app/init_db.py](../app/init_db.py) takes a transaction-level advisory lock for the selected schema, checks the layout and applies pending steps in order. A second initializer targeting the same schema fails promptly. Wait for the owner to finish before retrying. PostgreSQL commits the changes and history together. A failed step rolls back the batch. Reconnect and inspect the version if the commit acknowledgment was lost.
+
+Version **1** is the first tracked baseline. An empty schema or an unversioned project layout from before leases, P3, P5 or P6 can reach it directly. The command adds missing tables, reliability fields, indexes and the expanded status constraint as needed. It retains existing rows, including untyped Slack timestamps. Repeating the command validates the current layout and leaves the original history timestamp intact. Startup never migrates. Old processing rows with no lease become eligible for recovery when workers restart.
 
 For a P3 upgrade, allow time for a table lock, index creation and status constraint validation. Verify that `ck_inquiries_status` includes `resolved`, that `ix_inquiries_status_created_id` exists and that `inquiry_actions` has its inquiry foreign key and `ix_inquiry_actions_inquiry_id_id` index. Existing rows keep their statuses. Restart only matching API and worker versions after the transaction succeeds. Older code cannot reliably decode `resolved`. Avoid mixed versions and plan a backup-based rollback before upgrading.
 
-For P5 or earlier deployments, run the same initializer before starting either P6 process. Verify `urgency_delivery` and `review_delivery` (nullable text), `review_retry_count` (integer default 0) and `review_next_retry_at` (nullable timezone-aware timestamp). The upgrade leaves earlier Slack timestamps and action history intact. It never queues old failed alerts automatically.
+Verify `urgency_delivery` and `review_delivery` (nullable text), `review_retry_count` (integer default 0) and `review_next_retry_at` (nullable timezone-aware timestamp). Migration leaves existing action history and delivery checkpoints intact. It never queues old failed alerts automatically.
+
+On an unknown version, a history gap or an unsupported layout, keep services stopped. Check that the database, schema and application revision match. Do not edit version rows or force an older initializer. Investigate a disposable restore first. If rollback is needed, [recover the verified backup separately](recovery.md#verify-and-recover) with compatible code.
 
 ## Inspect the queue
 
