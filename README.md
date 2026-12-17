@@ -11,7 +11,15 @@ This Python backend turns incoming inquiries into classified records, draft repl
 - **Local verification:** 631 automated tests passed in the final acceptance run, including all six [synthetic demonstration scenarios](docs/acceptance.md).
 - **Workload rehearsal:** 100 synthetic inquiries processed with no failed or stranded claims using mocked providers and isolated PostgreSQL data. See [measured local results](docs/testing.md#synthetic-workload).
 
-GitHub Actions CI has passed on Ubuntu 24.04 with Python 3.13.5. Production deployment has not yet been verified.
+## Verified CI/CD and staging
+
+GitHub Actions passed on both the [pull request](https://github.com/bcavus7/lead-automation-backend/actions/runs/49909909956) and [merged main branch](https://github.com/bcavus7/lead-automation-backend/actions/runs/49910449389). Each run tested the backend with Python 3.13.5 and disposable PostgreSQL 18 on Ubuntu 24.04, ran the offline rollback tests, and built and inspected the Docker image. Both runs skipped AWS publication and deployment.
+
+An [earlier staging release](https://github.com/bcavus7/lead-automation-backend/actions/runs/49902305582) published an immutable image to Amazon ECR. AWS Systems Manager (SSM) delivered its verified digest to EC2, where Docker Compose ran migrations and checked the API, database, webhook, deduplication and worker. The [rollback drill](https://github.com/bcavus7/lead-automation-backend/actions/runs/49906611357) intentionally failed the candidate. The previous image passed verification again, and CI correctly reported the failed deployment.
+
+Normal CI runs without AWS. A push to `main` can publish only with `ECR_PUBLISH_ENABLED=true`. Staging deployment and manual rollback drills also require `STAGING_DEPLOY_ENABLED=true`. Both switches were reported disabled at handoff. Staging used an internal network and synthetic provider credentials. Production hosting and live provider behavior remain unverified.
+
+See [deployment controls and AWS reactivation](docs/deployment.md#deployment-controls) for the procedure to recreate staging. The rebuild instructions have not been independently rehearsed.
 
 ## How it works
 
@@ -180,7 +188,9 @@ docs/                           Developer and operator guides
 docker-compose.yml              Local PostgreSQL service
 Dockerfile, .dockerignore       Shared runtime image and build context rules
 compose.production.yml          Migration, API and worker services
-.github/workflows/ci.yml        Isolated PostgreSQL test job
+compose.staging.yml             Isolated staging stack with PostgreSQL 18
+deploy/                         SSM document, staging script and offline rollback tests
+.github/workflows/ci.yml        Tests, Docker builds, optional ECR publishing and staging
 .env.example                    Sample application settings
 requirements.txt                Runtime pins
 requirements-dev.txt            Runtime requirements plus Pytest
